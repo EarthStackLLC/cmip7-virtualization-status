@@ -1,0 +1,10 @@
+[project]
+name = "cmip7-virtualization-status"
+version = "0.1.0"
+description = "Self-updating status page of virtualized CMIP7 datasets"
+requires-python = ">=3.12"
+dependencies = ["httpx==0.28.1"]
+
+[tool.setuptools]
+packages = ["status_site"]
+package-data = { status_site = ["page.html"] }

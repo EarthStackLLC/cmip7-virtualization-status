@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>CMIP7 datasets virtualized</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Mono&family=Hanken+Grotesk:wght@400;500&display=swap">
+<style>
+:root{
+ --bg:#fff;--fg:#1b1e23;--mut:#5e6066;--line:#d9d9db;--edge:#8a8b90;--hint:#f2f2f1;
+ --acc:100,185,196;--a0:.12;--a1:.6;
+ --sans:"Hanken Grotesk",system-ui,-apple-system,sans-serif;--mono:"DM Mono",ui-monospace,Menlo,monospace;
+ --s1:4px;--s2:8px;--s3:16px;--s4:24px;--s5:32px;--s6:48px;
+ --z-sticky:1;--z-corner:2;--z-tip:3;
+}
+@media(prefers-color-scheme:dark){:root{
+ --bg:#1b1e23;--fg:#ebebec;--mut:#a3a5aa;--line:#393a3d;--edge:#717379;--hint:#2a2c30;--a0:.14;--a1:.34;
+}}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--fg);font:400 15px/1.4 var(--sans);letter-spacing:.01em}
+main{max-width:1400px;margin:0 auto;padding:var(--s5) var(--s3) var(--s6)}
+@media(min-width:640px){main{padding:var(--s6) var(--s5)}}
+h1,h2{font-size:15px;font-weight:500;margin:0}
+.of{font:400 15px/1.4 var(--sans);letter-spacing:.01em;color:var(--mut);margin-left:var(--s2)}
+.n{font-size:64px;line-height:1.05;letter-spacing:-.015em;margin:var(--s2) 0 var(--s3);font-variant-numeric:tabular-nums}
+.def{color:var(--mut);margin:0;max-width:62ch;text-wrap:pretty}
+.lab,.asof{font:12px/1.4 var(--mono);letter-spacing:.07em;text-transform:uppercase;color:var(--mut)}
+.asof{margin:var(--s2) 0 0}
+.bar{display:flex;gap:var(--s3);flex-wrap:wrap;align-items:end;margin:var(--s5) 0 var(--s3)}
+.bar label{display:flex;flex-direction:column;gap:var(--s1);flex:1 1 140px;min-width:0;max-width:280px}
+.bar input{width:100%;min-width:0}
+input,select{font:inherit;color:var(--fg);background:transparent;border:0;border-bottom:1px solid var(--edge);border-radius:0;padding:var(--s1) 0}
+input::placeholder{color:var(--mut);opacity:1}
+.key{flex:100 1 240px;margin:0;color:var(--mut);text-align:right}
+@media(max-width:639px){.key{flex-basis:100%;text-align:left}}
+.scroll{overflow:auto;max-height:70vh;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+table{border-collapse:separate;border-spacing:0;font:12px/1 var(--mono)}
+th,td{padding:0;border-right:1px solid var(--bg);border-bottom:1px solid var(--bg)}
+thead th{position:sticky;top:0;background:var(--bg);z-index:var(--z-sticky);height:112px;vertical-align:bottom;font-weight:400;color:var(--mut)}
+thead th div{writing-mode:vertical-rl;transform:rotate(180deg);padding:var(--s2) 0;white-space:nowrap;margin:0 auto}
+tbody th{position:sticky;left:0;background:var(--bg);text-align:left;padding:0 var(--s3) 0 0;white-space:nowrap;font-weight:400;z-index:var(--z-sticky)}
+thead th:first-child{left:0;z-index:var(--z-corner)}
+td{min-width:56px;height:28px}
+td .z{display:block;height:28px;line-height:28px;text-align:center;color:var(--mut)}
+td button{all:unset;box-sizing:border-box;display:block;width:100%;height:28px;padding:0 var(--s1);text-align:center;cursor:pointer;color:var(--fg);white-space:nowrap;
+ background:rgba(var(--acc),calc(var(--a0) + var(--a) * var(--a1)))}
+td button:hover{box-shadow:inset 0 0 0 1px var(--fg)}
+td button[aria-pressed=true]{box-shadow:inset 0 0 0 2px var(--fg)}
+:focus-visible{outline:2px solid var(--fg);outline-offset:2px}
+td button:focus-visible{outline-offset:-5px}
+.none{color:var(--mut);padding:var(--s3) 0;margin:0}
+#tip{position:fixed;z-index:var(--z-tip);pointer-events:none;background:var(--fg);color:var(--bg);padding:var(--s2) 10px;border-radius:2px;font:12px/1.45 var(--mono);max-width:min(320px,90vw)}
+#tip b{font-weight:400}
+#panel{margin-top:var(--s5);padding-top:var(--s4);border-top:1px solid var(--line)}
+#panel .meta{color:var(--mut);margin:var(--s1) 0 var(--s3)}
+.mscroll{overflow:auto;max-height:60vh;margin:0 0 var(--s4);border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.mt{border-collapse:separate;border-spacing:0;font:12px/1 var(--mono)}
+.mt th,.mt td{padding:0;border-bottom:1px solid var(--line)}
+.mt thead th,.mt thead td{height:auto;position:sticky;top:0;z-index:var(--z-sticky);background:var(--bg);vertical-align:bottom;font-weight:400;color:var(--mut)}
+.mt thead td{left:0;z-index:var(--z-corner);text-align:left;padding:0 var(--s3) var(--s1) 0;white-space:nowrap}
+.mt thead label{display:flex;flex-direction:column;align-items:center;gap:var(--s1);padding:var(--s2) 6px var(--s1);cursor:pointer;white-space:nowrap}
+.mt tbody th{position:sticky;left:0;z-index:var(--z-sticky);background:var(--bg);text-align:left;font-weight:400;padding:0 var(--s3) 0 0}
+.mt tbody th label{display:flex;gap:6px;align-items:center;cursor:pointer;min-height:28px;max-width:min(260px,45vw)}
+.mt tbody th span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mt input{margin:0;accent-color:var(--fg);width:14px;height:14px}
+.mt td{min-width:26px;height:28px}
+.mt td button{all:unset;box-sizing:border-box;display:grid;place-items:center;width:100%;height:28px;cursor:pointer}
+.mt td button::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--edge)}
+.mt td button:hover::before{background:var(--fg)}
+.mt td button[aria-pressed=true]{background:rgba(var(--acc),calc(var(--a0) + var(--a1)))}
+.mt td button[aria-pressed=true]::before{background:var(--fg);width:10px;height:10px}
+.mt td button:focus-visible{outline-offset:-4px}
+.modes{display:flex;flex-wrap:wrap;gap:var(--s2) var(--s4);align-items:center;margin:0 0 var(--s3)}
+.modes label{display:flex;gap:6px;align-items:center;cursor:pointer}
+.modes input{margin:0;accent-color:var(--fg)}
+.lnk{font:inherit;color:var(--fg);background:none;border:0;padding:0;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+.lnk:hover{color:var(--mut)}
+.pick{display:flex;flex-wrap:wrap;gap:var(--s1) var(--s3);align-items:baseline;margin:0 0 var(--s3)}
+.pick label{display:flex;gap:var(--s2);align-items:baseline}
+.id{font:12px/1.4 var(--mono);color:var(--mut);word-break:break-all;margin:0}
+.codehead{display:flex;gap:var(--s3);align-items:end;justify-content:space-between;margin:0 0 var(--s2)}
+pre{margin:0;padding:var(--s3);background:var(--hint);border-radius:2px;overflow:auto;font:12px/1.5 var(--mono)}
+.copy{flex:none;font:12px/1 var(--mono);letter-spacing:.07em;text-transform:uppercase;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:2px;padding:6px var(--s2);cursor:pointer}
+.copy:hover{border-color:var(--edge)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+@media(prefers-reduced-motion:no-preference){td button,.copy{transition:box-shadow .15s ease-out,border-color .15s ease-out,background-color .15s ease-out}}
+</style></head><body><main>
+<h1>CMIP7 datasets virtualized</h1>
+<div class="n">__N__<span class="of">__OF__</span></div>
+<p class="def">A dataset is one variable of one ensemble member in one ESGF version, usually several netCDF files. Each opens from a virtual Icechunk store on OSN; no data is copied. __REST__</p>
+<p class="asof">As of __ASOF__</p>
+<div class="bar">
+ <label><span class="lab">Model</span><input id="fm" type="search" placeholder="e.g. CanESM" autocomplete="off"></label>
+ <label><span class="lab">Experiment</span><input id="fe" type="search" placeholder="e.g. ssp" autocomplete="off"></label>
+ <label><span class="lab">Show</span><select id="fz"><option value="all">All cells</option><option value="none">Cells with none virtualized</option></select></label>
+ <p class="key" id="key"></p>
+</div>
+<div class="scroll" id="scroll"><table id="grid" aria-describedby="key"><caption class="sr">Virtualized datasets by model (rows) and experiment (columns). Arrow keys move between cells.</caption></table></div>
+<p class="none" id="none" hidden>No model or experiment matches.</p>
+<section id="panel" aria-labelledby="ph" hidden></section>
+<div id="tip" role="tooltip" hidden></div>
+<p class="sr" id="live" aria-live="polite"></p>
+</main>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+const D=JSON.parse(document.getElementById('data').textContent);
+const S=D.s,F=D.fields,PRE="MIP-DRS7.CMIP7.",ENDPOINT="__ENDPOINT__",BUCKET="__BUCKET__",STORES="__STORES__",PINS="__PINS__";
+const fi=k=>F.indexOf(k);
+const cell=new Map(),spread=new Map(),mt=D.models.map(()=>0),et=D.exps.map(()=>0);
+const pub=new Map();
+for(const[m,e,rows,nv,nm,p]of D.cells){cell.set(m+","+e,rows);spread.set(m+","+e,[nv,nm]);pub.set(m+","+e,p);mt[m]+=rows.length;et[e]+=rows.length}
+const pt=(t,i)=>[...pub].reduce((n,[k,p])=>n+(+k.split(",")[t]===i?p:0),0);
+const mp=D.models.map((_,i)=>pt(0,i)),ep=D.exps.map((_,i)=>pt(1,i));
+const mo=D.models.map((_,i)=>i).sort((a,b)=>mt[b]-mt[a]||mp[b]-mp[a]||D.models[a].localeCompare(D.models[b]));
+const eo=D.exps.map((_,i)=>i).sort((a,b)=>et[b]-et[a]||ep[b]-ep[a]||D.exps[a].localeCompare(D.exps[b]));
+const mx=Math.max(1,...[...cell.values()].map(r=>r.length));
+const isZero=k=>!cell.get(k).length;
+const zm=D.models.filter((_,i)=>!mt[i]).length,ze=D.exps.filter((_,i)=>!et[i]).length;
+document.getElementById("key").textContent="Cells: virtualized / published. Hover to list, select to open. "+zm+" of "+D.models.length+" models and "+ze+" of "+D.exps.length+" experiments have 0 virtualized.";
+const g=(r,k)=>S[r[fi(k)]];
+const itemId=(m,e,r)=>PRE+[g(r,"activity"),g(r,"institution"),D.models[m],D.exps[e],g(r,"variant"),g(r,"region"),g(r,"frequency"),g(r,"variable"),g(r,"branding"),g(r,"grid"),g(r,"version")].join(".");
+const esc=s=>s.replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const plural=(n,w)=>n+" "+w+(n===1?"":"s");
+const sum=(m,e)=>{const k=m+","+e,[nv,nm]=spread.get(k);return cell.get(k).length+" of "+pub.get(k)+" virtualized · "+plural(nv,"variable")+" · "+plural(nm,"member")};
+const reduce=matchMedia("(prefers-reduced-motion: reduce)");
+function vars(rows){const c=new Map();for(const r of rows){const k=g(r,"variable")+"_"+g(r,"branding")+" ("+g(r,"frequency")+")";c.set(k,(c.get(k)||0)+1)}return[...c].sort((a,b)=>a[0].localeCompare(b[0]))}
+const grid=document.getElementById("grid"),tip=document.getElementById("tip"),panel=document.getElementById("panel"),none=document.getElementById("none"),live=document.getElementById("live");
+const cap=grid.querySelector("caption");
+let sel=null;
+function draw(){
+ const fm=document.getElementById("fm").value.trim().toLowerCase(),fe=document.getElementById("fe").value.trim().toLowerCase();
+ const zo=document.getElementById("fz").value==="none",hasZero=(t,i)=>[...cell.keys()].some(k=>+k.split(",")[t]===i&&isZero(k));
+ const ms=mo.filter(i=>D.models[i].toLowerCase().includes(fm)&&(!zo||hasZero(0,i))),es=eo.filter(i=>D.exps[i].toLowerCase().includes(fe)&&(!zo||hasZero(1,i)));
+ let h="<thead><tr><td></td>"+es.map(e=>`<th scope="col"><div>${esc(D.exps[e])}</div></th>`).join("")+"</tr></thead><tbody>";
+ for(const m of ms){h+=`<tr><th scope="row">${esc(D.models[m])}</th>`;
+  for(const e of es){const k=m+","+e,r=cell.get(k);
+   h+=!r?"<td></td>":!r.length?`<td><span class="z" title="${esc(D.models[m]+" × "+D.exps[e])}: 0 of ${pub.get(k)} virtualized">0/${pub.get(k)}</span></td>`:zo?"<td></td>":`<td><button type="button" tabindex="-1" data-m="${m}" data-e="${e}" aria-pressed="${sel===k}" aria-label="${esc(D.models[m]+" × "+D.exps[e]+": "+sum(m,e))}" style="--a:${(Math.log(1+r.length)/Math.log(1+mx)).toFixed(2)}">${r.length}/${pub.get(k)}</button></td>`}
+  h+="</tr>"}
+ grid.innerHTML=h+"</tbody>";grid.prepend(cap);
+ const empty=!ms.length||!es.length;none.hidden=!empty;grid.hidden=empty;
+ const first=grid.querySelector('button[aria-pressed="true"]')||grid.querySelector("button");if(first)first.tabIndex=0;
+}
+function where(t){const b=t.closest&&t.closest("button[data-m]");return b?[+b.dataset.m,+b.dataset.e]:null}
+function tipFor(m,e,x,y){
+ const rows=cell.get(m+","+e),v=vars(rows),shown=v.slice(0,12);
+ tip.innerHTML=`<b>${esc(D.models[m])} × ${esc(D.exps[e])}</b><br>${sum(m,e)}<br>`+shown.map(x=>esc(x[0])+(x[1]>1?" ×"+x[1]:"")).join("<br>")+(v.length>12?`<br>+${v.length-12} more`:"");
+ tip.hidden=false;tip.style.left=Math.max(8,Math.min(x,innerWidth-tip.offsetWidth-8))+"px";tip.style.top=Math.max(8,Math.min(y,innerHeight-tip.offsetHeight-8))+"px";
+}
+grid.addEventListener("mousemove",ev=>{const w=where(ev.target);if(!w){tip.hidden=true;return}tipFor(w[0],w[1],ev.clientX+14,ev.clientY+14)});
+grid.addEventListener("mouseleave",()=>tip.hidden=true);
+grid.addEventListener("focusin",ev=>{const w=where(ev.target);if(!w)return;const r=ev.target.getBoundingClientRect();tipFor(w[0],w[1],r.right+6,r.bottom+6)});
+grid.addEventListener("focusout",()=>tip.hidden=true);
+grid.addEventListener("click",ev=>{const b=ev.target.closest("button[data-m]");if(!b)return;tip.hidden=true;
+ sel=b.dataset.m+","+b.dataset.e;for(const x of grid.querySelectorAll("button[data-m]")){x.setAttribute("aria-pressed",x===b);x.tabIndex=x===b?0:-1}
+ show(+b.dataset.m,+b.dataset.e);live.textContent=b.getAttribute("aria-label")+" shown below";
+ panel.scrollIntoView({behavior:reduce.matches?"auto":"smooth",block:"nearest"})});
+// arrow keys move between the buttons of a table (roving tabindex), skipping empty cells
+function nav(table,ev){
+ const b=ev.target.closest("td button");if(!b)return;
+ const d={ArrowRight:[0,1],ArrowLeft:[0,-1],ArrowDown:[1,0],ArrowUp:[-1,0]}[ev.key];if(!d)return;
+ ev.preventDefault();
+ const rows=[...table.tBodies[0].rows];let r=rows.indexOf(b.closest("tr")),c=b.closest("td").cellIndex;
+ for(;;){r+=d[0];c+=d[1];const tr=rows[r],td=tr&&tr.cells[c];if(!td||c<1)return;const n=td.querySelector("button");if(n){b.tabIndex=-1;n.tabIndex=0;n.focus();n.scrollIntoView({block:"nearest",inline:"nearest"});return}}
+}
+grid.addEventListener("keydown",ev=>{if(ev.key==="Escape"){tip.hidden=true;return}nav(grid,ev)});
+function snippet(id){return`# pip install ${PINS}
+import icechunk as ic
+import xarray as xr
+
+url = "${ENDPOINT}/${BUCKET}/${STORES}${id}"
+storage = ic.http_storage(url)  # anonymous, read only
+containers = ic.Repository.open(storage).config.virtual_chunk_containers
+repo = ic.Repository.open(
+    storage,
+    authorize_virtual_chunk_access={c.url_prefix: ic.credentials.HttpAccess for c in containers.values()},
+)
+ds = xr.open_zarr(repo.readonly_session("main").store, consolidated=False, zarr_format=3)
+print(ds)
+# the data stays on the ESGF data node and is read on demand
+print(ds["${id.split(".").at(-4)}"].isel(time=slice(0, 2)).load())  # the variable named in the id`}
+// several stores into a list of Datasets: the recipe of snippet() above, looped over ids
+function snippetMany(ids){const list=ids.map(i=>`    "${i}",`).join("\n");return`# pip install ${PINS}
+import icechunk as ic
+import xarray as xr
+
+base = "${ENDPOINT}/${BUCKET}/${STORES}"
+ids = [
+${list}
+]
+
+
+def open_store(url):
+    storage = ic.http_storage(url)  # anonymous, read only
+    containers = ic.Repository.open(storage).config.virtual_chunk_containers
+    repo = ic.Repository.open(
+        storage,
+        authorize_virtual_chunk_access={c.url_prefix: ic.credentials.HttpAccess for c in containers.values()},
+    )
+    return xr.open_zarr(repo.readonly_session("main").store, consolidated=False, zarr_format=3)
+
+
+datasets = [open_store(base + i) for i in ids]
+print(len(datasets), "datasets")
+# the data stays on the ESGF data node and is read on demand
+for i, ds in zip(ids, datasets):
+    variable = i.split(".")[-4]  # ids end in variable.branding.grid.version
+    print(ds[variable].isel(time=slice(0, 2)).load())`}
+const numeric=(a,b)=>a.localeCompare(b,"en",{numeric:true});
+let P=null;
+function show(m,e){
+ const rows=cell.get(m+","+e),G=new Map(),freqs=new Set();
+ for(const r of rows){const key=g(r,"variable")+"_"+g(r,"branding")+" · "+g(r,"frequency");freqs.add(g(r,"frequency"));if(!G.has(key))G.set(key,[]);G.get(key).push(r)}
+ const keys=[...G.keys()].sort(),mem=[...new Set(rows.map(r=>g(r,"variant")))].sort(numeric),at=new Map();
+ keys.forEach((k,ki)=>{for(const r of G.get(k)){const c=ki+","+mem.indexOf(g(r,"variant"));if(!at.has(c))at.set(c,[]);at.get(c).push(r)}});
+ for(const v of at.values())v.sort((a,b)=>itemId(m,e,a).localeCompare(itemId(m,e,b)));
+ const label=k=>freqs.size>1?k:k.split(" · ")[0];
+ const suffix=(mem[0].match(/^r\d+(.*)$/)||[])[1],short=suffix!==undefined&&mem.every(x=>/^r\d+/.test(x)&&x.replace(/^r\d+/,"")===suffix);
+ const first=[...at.keys()].sort((a,b)=>numeric(a,b))[0];
+ P={m,e,keys,mem,at,label,pick:first,v:0,mode:"one",tk:new Set(),tm:new Set()};
+ panel.hidden=false;
+ panel.innerHTML=`<h2 id="ph">${esc(D.models[m])} × ${esc(D.exps[e])}</h2><p class="meta">${sum(m,e)}</p>`
+  +`<div class="mscroll"><table class="mt" id="mt"><caption class="sr">Variables (rows) by ensemble member (columns). A dot marks a virtualized dataset; select it for its snippet. Tick variables or members to open several at once.</caption>`
+  +`<thead><tr><td>member${short?esc(" r…"+suffix):""}</td>`+mem.map((x,mi)=>`<th scope="col"><label title="${esc(x)}"><span${short?` aria-hidden="true"`:""}>${esc(short?x.match(/^r\d+/)[0]:x)}</span>${short?`<span class="sr">${esc(x)}</span>`:""}<input type="checkbox" data-mi="${mi}"></label></th>`).join("")+`</tr></thead><tbody>`
+  +keys.map((k,ki)=>`<tr><th scope="row"><label title="${esc(label(k))}"><input type="checkbox" data-k="${ki}"><span>${esc(label(k))}</span></label></th>`+mem.map((x,mi)=>at.has(ki+","+mi)?`<td><button type="button" tabindex="${ki+","+mi===first?0:-1}" data-c="${ki},${mi}" aria-pressed="${ki+","+mi===first}" aria-label="${esc(label(k)+", "+x)}"></button></td>`:"<td></td>").join("")+`</tr>`).join("")
+  +`</tbody></table></div>`
+  +`<div class="modes" role="radiogroup" aria-label="Snippet for"><label><input type="radio" name="mode" value="one" checked>Selected store</label><label><input type="radio" name="mode" value="many"><span id="nt">Ticked</span></label><button type="button" class="lnk" id="tall">Tick all variables</button><button type="button" class="lnk" id="tclr">Clear ticks</button></div>`
+  +`<div id="out"></div>`;
+ const mt=document.getElementById("mt");
+ mt.addEventListener("keydown",ev=>nav(mt,ev));
+ mt.addEventListener("click",ev=>{const b=ev.target.closest("td button");if(!b)return;
+  for(const x of mt.querySelectorAll("td button")){x.setAttribute("aria-pressed",x===b);x.tabIndex=x===b?0:-1}
+  P.pick=b.dataset.c;P.v=0;setMode("one")});
+ mt.addEventListener("change",ev=>{const t=ev.target;if(t.type!=="checkbox")return;
+  const set=t.dataset.k!==undefined?P.tk:P.tm,i=+(t.dataset.k??t.dataset.mi);t.checked?set.add(i):set.delete(i);setMode(P.tk.size?"many":P.mode)});
+ panel.querySelector(".modes").addEventListener("change",ev=>setMode(ev.target.value));
+ document.getElementById("tall").onclick=()=>{keys.forEach((_,i)=>P.tk.add(i));sync();setMode("many")};
+ document.getElementById("tclr").onclick=()=>{P.tk.clear();P.tm.clear();sync();setMode(P.mode)};
+ setMode("one");
+}
+function sync(){for(const c of document.querySelectorAll("#mt input"))c.checked=c.dataset.k!==undefined?P.tk.has(+c.dataset.k):P.tm.has(+c.dataset.mi)}
+function manyIds(){
+ const ms=P.tm.size?[...P.tm]:P.mem.map((_,i)=>i),ids=[];
+ for(const ki of [...P.tk].sort((a,b)=>a-b))for(const mi of ms.sort((a,b)=>a-b))for(const r of P.at.get(ki+","+mi)||[])ids.push(itemId(P.m,P.e,r));
+ return ids;
+}
+function codeBlock(head,text,label){return`<div class="codehead"><p class="id">${head}</p><button type="button" class="copy">Copy</button></div><pre tabindex="0" aria-label="${label}">${esc(text)}</pre>`}
+function setMode(mode){
+ P.mode=mode;for(const r of panel.querySelectorAll('.modes input'))r.checked=r.value===mode;
+ const ids=manyIds(),out=document.getElementById("out");
+ document.getElementById("nt").textContent=`Ticked (${plural(ids.length,"store")})`;
+ let text;
+ if(mode==="one"){
+  const rows=P.at.get(P.pick),id=itemId(P.m,P.e,rows[P.v]);text=snippet(id);
+  out.innerHTML=(rows.length>1?`<div class="pick"><label><span class="lab">Grid · version</span><select id="vsel">${rows.map((r,i)=>`<option value="${i}" ${i===P.v?"selected":""}>${esc(g(r,"grid")+" "+g(r,"version"))}</option>`).join("")}</select></label></div>`:"")
+   +codeBlock(esc(id),text,"Python snippet that opens this store");
+  const sl=document.getElementById("vsel");if(sl)sl.onchange=()=>{P.v=+sl.value;setMode("one");document.getElementById("vsel").focus()};
+ }else if(!ids.length){out.innerHTML=`<p class="id">Tick variables in the first column, and optionally members in the header.</p>`;return}
+ else{const nv=P.tk.size,nm=P.tm.size;text=snippetMany(ids);
+  out.innerHTML=codeBlock(`${plural(nv,"variable")} × ${nm?plural(nm,"member"):"all members"} → ${plural(ids.length,"store")}`,text,"Python snippet that opens the ticked stores");}
+ const cp=out.querySelector(".copy");
+ cp.onclick=()=>navigator.clipboard.writeText(text).then(()=>{cp.textContent="Copied";live.textContent="Snippet copied";setTimeout(()=>cp.textContent="Copy",1500)},()=>{cp.textContent="Select and copy"});
+}
+document.getElementById("fm").oninput=document.getElementById("fe").oninput=document.getElementById("fz").onchange=draw;
+draw();
+</script></body></html>
