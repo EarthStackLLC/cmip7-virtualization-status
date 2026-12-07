@@ -1,2 +1,7 @@
-# cmip7-virtualization-status
-Status page: CMIP7 datasets with virtual Icechunk stores
+# CMIP7 virtualization status
+
+Live page: https://earthstackllc.github.io/cmip7-virtualization-status/
+It counts the virtualized CMIP7 datasets (Icechunk stores on OSN) against those published in the ESGF catalog.
+A GitHub Actions job rebuilds and deploys it daily (06:30 UTC), on push and on demand; all data is public and read anonymously.
+Build locally: `uv run python -m status_site.build --out _site`.
+The build fails, and the previous page stays up, if the OSN listing or the catalog crawl comes back empty.
