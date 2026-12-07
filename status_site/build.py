@@ -1,0 +1,207 @@
+"""Build the status page from live public data: the OSN bucket listing and the ESGF catalog.
+
+uv run python -m status_site.build --out _site
+
+Exits non-zero when the OSN listing or the catalog crawl is empty, so a broken run publishes nothing.
+"""
+
+import argparse
+import html
+import json
+import sys
+import time
+import xml.etree.ElementTree as ET
+from collections import Counter
+from datetime import UTC, datetime
+from pathlib import Path
+
+import httpx
+
+OSN = "https://nyu1.osn.mghpcc.org"
+BUCKET = "leap-pangeo-pipeline"
+STORES = "cmip7-virtualization/icechunk-v2/"
+# East first; West is the fallback (it ignores `fields`, so its pages are much larger)
+CATALOGS = ("https://discovery.east.esgf.io", "https://discovery.west.esgf.io")
+DRS_PREFIX = "MIP-DRS7.CMIP7."
+# versions the open snippet was tested with (2-step slice of a store on OSN)
+PINS = "icechunk==2.4.1 xarray==2026.9.0 zarr==3.4.2 cftime==1.6.6.1 numpy==2.5.5"
+# keys of an item id after DRS_PREFIX
+FIELDS = (
+    "activity",
+    "institution",
+    "source",
+    "experiment",
+    "variant",
+    "region",
+    "frequency",
+    "variable",
+    "branding",
+    "grid",
+    "version",
+)
+KEEP_FIELDS = "id,properties.latest,properties.retracted"
+_NS = {"s3": "http://s3.amazonaws.com/doc/2006-03-01/"}
+
+
+def list_keys(client: httpx.Client, bucket: str, prefix: str) -> list[str]:
+    """Every object key under `prefix` (anonymous ListObjectsV2, all pages)."""
+    keys: list[str] = []
+    params = {"list-type": "2", "prefix": prefix}
+    while True:
+        r = client.get(f"/{bucket}", params=params)
+        r.raise_for_status()
+        root = ET.fromstring(r.content)
+        keys += [k for c in root.findall("s3:Contents", _NS) if (k := c.findtext("s3:Key", namespaces=_NS))]
+        token = root.findtext("s3:NextContinuationToken", namespaces=_NS)
+        if root.findtext("s3:IsTruncated", namespaces=_NS) != "true" or not token:
+            return keys
+        params["continuation-token"] = token
+
+
+def stores_on_osn(client: httpx.Client | None = None) -> set[str]:
+    """Item ids of the CMIP7 stores; a store has a `repo` object."""
+    client = client or httpx.Client(base_url=OSN, timeout=60)
+    ids = {
+        k.removeprefix(STORES).rpartition("/")[0]
+        for k in list_keys(client, BUCKET, STORES)
+        if k.endswith("/repo")
+    }
+    return {i for i in ids if i.startswith(DRS_PREFIX)}
+
+
+def parse(item_id: str) -> dict[str, str]:
+    return dict(zip(FIELDS, item_id.removeprefix(DRS_PREFIX).split("."), strict=True))
+
+
+def crawl_published(base: str, client: httpx.Client, limit: int = 1000, log=print) -> Counter:
+    """Published (latest, not retracted) CMIP7 items per (model, experiment); streamed page by page."""
+    url = f"{base}/search?collections=CMIP7&limit={limit}&fields={KEEP_FIELDS}"
+    counts: Counter = Counter()
+    seen = 0
+    while url:
+        for attempt in range(5):
+            try:
+                r = client.get(url)
+                r.raise_for_status()
+                break
+            except httpx.HTTPError:
+                if attempt == 4:
+                    raise
+                time.sleep(2**attempt)
+        page = r.json()
+        feats = page.get("features", [])
+        for f in feats:
+            p = f.get("properties", {})
+            if not p.get("latest") or p.get("retracted"):
+                continue
+            try:
+                d = parse(f["id"])
+            except ValueError:
+                continue
+            counts[(d["source"], d["experiment"])] += 1
+        seen += len(feats)
+        if seen % 20000 < limit:
+            log(f"{base}: {seen} items")
+        url = next((lk["href"] for lk in page.get("links", []) if lk.get("rel") == "next"), None)
+        if not feats:
+            break
+    return counts
+
+
+def published_cells(client: httpx.Client | None = None, log=print) -> tuple[Counter, str]:
+    """Crawl the first catalog that returns items; raise if none does."""
+    client = client or httpx.Client(timeout=60)
+    for base in CATALOGS:
+        try:
+            counts = crawl_published(base, client, log=log)
+        except httpx.HTTPError as e:
+            log(f"{base} failed: {e!r}")
+            continue
+        if counts:
+            return counts, base.removeprefix("https://discovery.")
+        log(f"{base} returned no published items")
+    raise SystemExit("no published items from any catalog")
+
+
+def build_data(ids: set[str], published: Counter) -> dict:
+    """Compact JSON for the page: strings are interned in `s`, a dataset is a list of
+    indexes, and a cell holds the datasets of one (model, experiment), its number of
+    distinct variables and ensemble members, and the number published. A published cell
+    with no virtualized dataset has no rows."""
+    strings: dict[str, int] = {}
+
+    def ix(v: str) -> int:
+        return strings.setdefault(v, len(strings))
+
+    fields = [k for k in FIELDS if k not in ("source", "experiment")]
+    cells: dict[tuple[str, str], list] = {}
+    for item_id in sorted(ids):
+        try:
+            f = parse(item_id)
+        except ValueError:
+            continue
+        cells.setdefault((f["source"], f["experiment"]), []).append([ix(f[k]) for k in fields])
+    var, variant = fields.index("variable"), fields.index("variant")
+    for cell in published:
+        cells.setdefault(cell, [])
+    models = sorted({m for m, _ in cells})
+    exps = sorted({e for _, e in cells})
+    return {
+        "fields": fields,
+        "s": list(strings),
+        "models": models,
+        "exps": exps,
+        "cells": [
+            [
+                models.index(m),
+                exps.index(e),
+                rows,
+                len({r[var] for r in rows}),
+                len({r[variant] for r in rows}),
+                max(published.get((m, e), 0), len(rows)),
+            ]
+            for (m, e), rows in cells.items()
+        ],
+    }
+
+
+def render(ids: set[str], published: Counter, catalog: str, now: datetime) -> str:
+    data = build_data(ids, published)
+    n = sum(len(c[2]) for c in data["cells"])
+    m = sum(c[5] for c in data["cells"])
+    as_of = f"{now:%Y-%m-%d %H:%M} UTC · published: ESGF {catalog}"
+    return (
+        TEMPLATE.replace("__DATA__", json.dumps(data, separators=(",", ":")).replace("</", "<\\/"))
+        .replace("__N__", f"{n:,}")
+        .replace("__OF__", f"virtualized of {m:,} published ({100 * n / m:.1f} %)")
+        .replace("__REST__", f"{m - n:,} not virtualized.")
+        .replace("__ASOF__", html.escape(as_of))
+        .replace("__PINS__", html.escape(PINS))
+        .replace("__ENDPOINT__", OSN)
+        .replace("__BUCKET__", BUCKET)
+        .replace("__STORES__", STORES)
+    )
+
+
+TEMPLATE = (Path(__file__).with_name("page.html")).read_text()
+
+
+def main(argv=None) -> Path:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--out", default="_site", help="output directory")
+    a = p.parse_args(argv)
+    ids = stores_on_osn()
+    if not ids:
+        raise SystemExit("OSN listing returned no CMIP7 stores")
+    published, catalog = published_cells()
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    page = out / "index.html"
+    page.write_text(render(ids, published, catalog, datetime.now(UTC)))
+    (out / ".nojekyll").touch()
+    print(f"{len(ids)} stores, {sum(published.values())} published -> {page} ({page.stat().st_size / 1e3:.0f} kB)")
+    return page
+
+
+if __name__ == "__main__":
+    sys.exit(0 if main() else 1)
