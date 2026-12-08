@@ -10,11 +10,12 @@
  --bg:#fff;--fg:#1b1e23;--mut:#5e6066;--line:#d9d9db;--edge:#8a8b90;--hint:#f2f2f1;
  --acc:100,185,196;--a0:.12;--a1:.6;
  --sans:"Hanken Grotesk",system-ui,-apple-system,sans-serif;--mono:"DM Mono",ui-monospace,Menlo,monospace;
+ --c1:#257de0;--c2:#f47230;
  --s1:4px;--s2:8px;--s3:16px;--s4:24px;--s5:32px;--s6:48px;
  --z-sticky:1;--z-corner:2;--z-tip:3;
 }
 @media(prefers-color-scheme:dark){:root{
- --bg:#1b1e23;--fg:#ebebec;--mut:#a3a5aa;--line:#393a3d;--edge:#717379;--hint:#2a2c30;--a0:.14;--a1:.34;
+ --bg:#1b1e23;--fg:#ebebec;--mut:#a3a5aa;--line:#393a3d;--edge:#717379;--hint:#2a2c30;--a0:.14;--a1:.34;--c1:#338ced;--c2:#e76624;
 }}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
@@ -83,6 +84,27 @@ td button:focus-visible{outline-offset:-5px}
 pre{margin:0;padding:var(--s3);background:var(--hint);border-radius:2px;overflow:auto;font:12px/1.5 var(--mono)}
 .copy{flex:none;font:12px/1 var(--mono);letter-spacing:.07em;text-transform:uppercase;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:2px;padding:6px var(--s2);cursor:pointer}
 .copy:hover{border-color:var(--edge)}
+#time{margin-top:var(--s6);padding-top:var(--s4);border-top:1px solid var(--line)}
+#time>p{color:var(--mut);margin:var(--s1) 0 0;max-width:62ch;text-wrap:pretty}
+.charts{display:grid;grid-template-columns:1fr;gap:var(--s5);margin-top:var(--s4)}
+@media(min-width:960px){.charts{grid-template-columns:1fr 1fr}}
+.chart{min-width:0}
+.chart h3{font-size:15px;font-weight:500;margin:0}
+.chart .modes{margin:var(--s2) 0 var(--s1)}
+.leg{display:flex;flex-wrap:wrap;gap:var(--s1) var(--s3);margin:0 0 var(--s1);font:12px/1.4 var(--mono);color:var(--mut)}
+.leg i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+.plot{position:relative;height:220px}
+.plot svg{display:block;width:100%;height:100%;overflow:visible;font:11px var(--mono);fill:var(--mut)}
+.plot .ax{stroke:var(--edge);stroke-width:1}
+.plot .gr{stroke:var(--line);stroke-width:1}
+.plot .hair{stroke:var(--fg);stroke-width:1;stroke-dasharray:2 3}
+.chart details{margin-top:var(--s2)}
+.chart summary{cursor:pointer;font:12px/1.4 var(--mono);letter-spacing:.07em;text-transform:uppercase;color:var(--mut)}
+.chart details .mscroll{max-height:40vh;margin:var(--s2) 0 0}
+.tt{border-collapse:collapse;font:12px/1.6 var(--mono);width:100%}
+.tt th,.tt td{text-align:right;padding:0 var(--s2);border-bottom:1px solid var(--line);font-weight:400}
+.tt th:first-child,.tt td:first-child{text-align:left}
+.tt thead th{position:sticky;top:0;background:var(--bg);color:var(--mut)}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 @media(prefers-reduced-motion:no-preference){td button,.copy{transition:box-shadow .15s ease-out,border-color .15s ease-out,background-color .15s ease-out}}
 </style></head><body><main>
@@ -99,10 +121,19 @@ pre{margin:0;padding:var(--s3);background:var(--hint);border-radius:2px;overflow
 <div class="scroll" id="scroll"><table id="grid" aria-describedby="key"><caption class="sr">Virtualized datasets by model (rows) and experiment (columns). Arrow keys move between cells.</caption></table></div>
 <p class="none" id="none" hidden>No model or experiment matches.</p>
 <section id="panel" aria-labelledby="ph" hidden></section>
+<section id="time" aria-labelledby="th">
+<h2 id="th">Over time</h2>
+<p>New CMIP7 datasets in the ESGF catalog (__CATALOG__) by the day their item was created, retracted ones included, and virtual stores by the day they were first written to OSN.</p>
+<div class="charts">
+ <div class="chart" id="c-pub"><h3>New on ESGF</h3></div>
+ <div class="chart" id="c-virt"><h3>Virtualized</h3></div>
+</div>
+</section>
 <div id="tip" role="tooltip" hidden></div>
 <p class="sr" id="live" aria-live="polite"></p>
 </main>
 <script id="data" type="application/json">__DATA__</script>
+<script id="series" type="application/json">__SERIES__</script>
 <script>
 const D=JSON.parse(document.getElementById('data').textContent);
 const S=D.s,F=D.fields,PRE="MIP-DRS7.CMIP7.",ENDPOINT="__ENDPOINT__",BUCKET="__BUCKET__",STORES="__STORES__",PINS="__PINS__";
@@ -263,4 +294,86 @@ function setMode(mode){
 }
 document.getElementById("fm").oninput=document.getElementById("fe").oninput=document.getElementById("fz").onchange=draw;
 draw();
+// time-series charts: per week, per day or cumulative; stacked series share one y axis
+const T=JSON.parse(document.getElementById("series").textContent);
+// a touch tooltip stays until the next tap outside the charts
+document.addEventListener("pointerdown",ev=>{if(ev.pointerType==="touch"&&!ev.target.closest(".plot"))tip.hidden=true});
+const DAY=864e5,iso=t=>new Date(t).toISOString().slice(0,10);
+const monday=t=>t-((new Date(t).getUTCDay()+6)%7)*DAY;
+const fmtN=n=>n.toLocaleString("en");
+function buckets(days,cols,mode){
+ // days: sorted ISO days with a count in cols[i][j]; returns {t:[start ms],v:[[per series]]}
+ if(!days.length)return{t:[],v:cols.map(()=>[])};
+ const t0=Date.parse(days[0]),t1=Math.max(Date.parse(days.at(-1)),Date.parse(iso(Date.now())));
+ const step=mode==="week"?7*DAY:DAY,start=mode==="week"?monday(t0):t0,n=Math.floor((t1-start)/step)+1;
+ const t=Array.from({length:n},(_,i)=>start+i*step),v=cols.map(()=>new Array(n).fill(0));
+ days.forEach((d,j)=>{const i=Math.floor((Date.parse(d)-start)/step);cols.forEach((c,s)=>v[s][i]+=c[j])});
+ if(mode==="cum")for(const r of v)for(let i=1;i<n;i++)r[i]+=r[i-1];
+ return{t,v};
+}
+// about five integer steps of 1, 2 or 5 times a power of ten
+function nice(max){if(max<=0)return[1,[0,1]];const raw=max/5,e=10**Math.floor(Math.log10(raw)),s=Math.max(1,[1,2,5,10].map(m=>m*e).find(v=>v>=raw)),top=Math.ceil(max/s)*s;const ticks=[];for(let x=0;x<=top+s/2;x+=s)ticks.push(x);return[top,ticks]}
+const trim=x=>String(+x.toFixed(2)),short=n=>n>=1e6?trim(n/1e6)+"M":n>=1e3?trim(n/1e3)+"k":String(n);
+const MON=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+function chart(host,spec){
+ // spec: {days, series:[{name,color,vals}], unit}
+ const id=host.id;let mode="week";
+ host.insertAdjacentHTML("beforeend",
+  `<div class="modes" role="radiogroup" aria-label="Count">`+[["week","Per week"],["day","Per day"],["cum","Cumulative"]].map(([v,l])=>`<label><input type="radio" name="${id}-m" value="${v}"${v===mode?" checked":""}>${l}</label>`).join("")+`</div>`
+  +(spec.series.length>1?`<p class="leg">`+spec.series.map(s=>`<span><i style="background:${s.color}"></i>${esc(s.name)}</span>`).join("")+`</p>`:"")
+  +`<div class="plot" role="img"></div><details><summary>Table</summary><div class="mscroll"></div></details>`);
+ const plot=host.querySelector(".plot"),tbl=host.querySelector(".mscroll"),det=host.querySelector("details");
+ let B=null,geo=null;
+ function label(i){const t=B.t[i];return mode==="week"?"week of "+iso(t):iso(t)}
+ function table(){
+  if(!det.open)return;
+  const rows=B.t.map((_,i)=>i).reverse().filter(i=>mode==="cum"||B.v.some(r=>r[i]));
+  tbl.innerHTML=`<table class="tt"><thead><tr><th scope="col">${mode==="week"?"week of":"day"}</th>`+spec.series.map(s=>`<th scope="col">${esc(s.name)}</th>`).join("")+(spec.series.length>1?`<th scope="col">total</th>`:"")+`</tr></thead><tbody>`
+   +rows.map(i=>`<tr><td>${iso(B.t[i])}</td>`+B.v.map(r=>`<td>${fmtN(r[i])}</td>`).join("")+(spec.series.length>1?`<td>${fmtN(B.v.reduce((a,r)=>a+r[i],0))}</td>`:"")+`</tr>`).join("")+`</tbody></table>`;
+ }
+ function draw(){
+  B=buckets(spec.days,spec.series.map(s=>s.vals),mode);
+  const W=plot.clientWidth,H=plot.clientHeight,L=48,R=8,Tp=8,Bt=22,w=Math.max(10,W-L-R),h=H-Tp-Bt,n=B.t.length;
+  if(!n){plot.innerHTML=`<p class="none">No data yet.</p>`;table();return}
+  const tot=B.t.map((_,i)=>B.v.reduce((a,r)=>a+r[i],0)),[top,ticks]=nice(Math.max(...tot));
+  const y=v=>Tp+h-v/top*h,bw=w/n,x=i=>L+i*bw;
+  let g=ticks.map(v=>`<line class="gr" x1="${L}" x2="${L+w}" y1="${y(v)}" y2="${y(v)}"/><text x="${L-6}" y="${y(v)+4}" text-anchor="end">${short(v)}</text>`).join("");
+  // x labels: first day of a month (or of a year when there are many months)
+  const months=[];for(let i=0;i<n;i++){const d=new Date(B.t[i]),p=i&&new Date(B.t[i-1]);if(!i||d.getUTCMonth()!==p.getUTCMonth())months.push(i)}
+  // one label per month start, skipping any closer than 64px to the one before or to the right edge
+  let prev=-1e9;const shown=months.filter(k=>{if(x(k)-prev<(prev<0?0:72)||x(k)>L+w-40)return false;prev=x(k);return true});
+  g+=shown.map(i=>{const d=new Date(B.t[i]);return`<line class="ax" x1="${x(i)}" x2="${x(i)}" y1="${Tp+h}" y2="${Tp+h+4}"/><text x="${x(i)}" y="${H-4}">${MON[d.getUTCMonth()]}${d.getUTCMonth()===0||i===shown[0]?" "+d.getUTCFullYear():""}</text>`}).join("");
+  let marks="";
+  if(mode==="cum"&&n>1){
+   // stacked areas, each topped by a 2px line
+   let base=new Array(n).fill(0);
+   spec.series.forEach((s,k)=>{const up=base.map((b,i)=>b+B.v[k][i]);
+    const pts=up.map((v,i)=>`${x(i)+bw/2},${y(v)}`),low=base.map((v,i)=>`${x(i)+bw/2},${y(v)}`).reverse();
+    marks+=`<polygon points="${pts.join(" ")} ${low.join(" ")}" fill="${s.color}" fill-opacity=".18"/><polyline points="${pts.join(" ")}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round"/>`;
+    base=up});
+  }else{
+   const gap=bw>4?1:0,bar=Math.max(.5,Math.min(bw-gap,32));
+   for(let i=0;i<n;i++){let b=0;spec.series.forEach((s,k)=>{const v=B.v[k][i];if(!v)return;
+    marks+=`<rect x="${x(i)+(bw-bar)/2}" y="${y(b+v)}" width="${bar}" height="${Math.max(.5,y(b)-y(b+v)-(b?1:0))}" fill="${s.color}"/>`;b+=v})}
+  }
+  plot.innerHTML=`<svg viewBox="0 0 ${W} ${H}" aria-hidden="true">${g}${marks}<line class="ax" x1="${L}" x2="${L+w}" y1="${Tp+h}" y2="${Tp+h}"/><line class="hair" y1="${Tp}" y2="${Tp+h}" visibility="hidden"/></svg>`;
+  const last=n-1,sumLast=tot[last];
+  plot.setAttribute("aria-label",`${host.querySelector("h3").textContent}, ${mode==="cum"?"cumulative":mode==="week"?"per week":"per day"}: ${fmtN(mode==="cum"?sumLast:tot.reduce((a,b)=>a+b,0))} in total from ${iso(B.t[0])}. Open the table for the numbers.`);
+  geo={L,bw,n,x};table();
+ }
+ const hover=ev=>{if(!geo)return;const r=plot.getBoundingClientRect(),i=Math.floor((ev.clientX-r.left-geo.L)/geo.bw);
+  const hair=plot.querySelector(".hair");if(i<0||i>=geo.n){tip.hidden=true;hair.setAttribute("visibility","hidden");return}
+  const cx=geo.x(i)+geo.bw/2;hair.setAttribute("x1",cx);hair.setAttribute("x2",cx);hair.setAttribute("visibility","visible");
+  const tot=B.v.reduce((a,r)=>a+r[i],0);
+  tip.innerHTML=`<b>${label(i)}${mode==="cum"?" (cumulative)":""}</b><br>`+spec.series.map((s,k)=>`${esc(s.name)}: ${fmtN(B.v[k][i])}`).join("<br>")+(spec.series.length>1?`<br>total: ${fmtN(tot)}`:"");
+  tip.hidden=false;tip.style.left=Math.max(8,Math.min(ev.clientX+14,innerWidth-tip.offsetWidth-8))+"px";tip.style.top=Math.max(8,Math.min(ev.clientY+14,innerHeight-tip.offsetHeight-8))+"px"};
+ // pointerdown: a tap on a touch screen shows the tooltip too
+ plot.addEventListener("pointermove",hover);plot.addEventListener("pointerdown",hover);
+ plot.addEventListener("pointerleave",ev=>{if(ev.pointerType==="touch")return;tip.hidden=true;const h=plot.querySelector(".hair");if(h)h.setAttribute("visibility","hidden")});
+ host.querySelector(".modes").addEventListener("change",ev=>{mode=ev.target.value;draw()});
+ det.addEventListener("toggle",table);
+ new ResizeObserver(draw).observe(plot);
+}
+chart(document.getElementById("c-pub"),{days:T.pub.d,series:[{name:"new datasets",color:"var(--c1)",vals:T.pub.new},{name:"new versions",color:"var(--c2)",vals:T.pub.ver}]});
+chart(document.getElementById("c-virt"),{days:T.virt.d,series:[{name:"stores written",color:"var(--c1)",vals:T.virt.n}]});
 </script></body></html>

@@ -12,6 +12,7 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 from collections import Counter
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -39,42 +40,58 @@ FIELDS = (
     "grid",
     "version",
 )
-KEEP_FIELDS = "id,properties.latest,properties.retracted"
+KEEP_FIELDS = "id,properties.latest,properties.retracted,properties.created"
 _NS = {"s3": "http://s3.amazonaws.com/doc/2006-03-01/"}
 
 
-def list_keys(client: httpx.Client, bucket: str, prefix: str) -> list[str]:
-    """Every object key under `prefix` (anonymous ListObjectsV2, all pages)."""
-    keys: list[str] = []
+def list_objects(client: httpx.Client, bucket: str, prefix: str) -> Iterator[tuple[str, str]]:
+    """(key, LastModified) of every object under `prefix` (anonymous ListObjectsV2, all pages)."""
     params = {"list-type": "2", "prefix": prefix}
     while True:
         r = client.get(f"/{bucket}", params=params)
         r.raise_for_status()
         root = ET.fromstring(r.content)
-        keys += [k for c in root.findall("s3:Contents", _NS) if (k := c.findtext("s3:Key", namespaces=_NS))]
+        for c in root.findall("s3:Contents", _NS):
+            if k := c.findtext("s3:Key", namespaces=_NS):
+                yield k, c.findtext("s3:LastModified", default="", namespaces=_NS)
         token = root.findtext("s3:NextContinuationToken", namespaces=_NS)
         if root.findtext("s3:IsTruncated", namespaces=_NS) != "true" or not token:
-            return keys
+            return
         params["continuation-token"] = token
 
 
-def stores_on_osn(client: httpx.Client | None = None) -> set[str]:
-    """Item ids of the CMIP7 stores; a store has a `repo` object."""
+def stores_on_osn(client: httpx.Client | None = None) -> dict[str, str]:
+    """Item id -> day its store was first written (earliest LastModified of its objects),
+    for the CMIP7 stores; a store has a `repo` object. Streams the listing."""
     client = client or httpx.Client(base_url=OSN, timeout=60)
-    ids = {
-        k.removeprefix(STORES).rpartition("/")[0]
-        for k in list_keys(client, BUCKET, STORES)
-        if k.endswith("/repo")
-    }
-    return {i for i in ids if i.startswith(DRS_PREFIX)}
+    first: dict[str, str] = {}
+    repos: set[str] = set()
+    for key, modified in list_objects(client, BUCKET, STORES):
+        item_id = key.removeprefix(STORES).partition("/")[0]
+        if not item_id.startswith(DRS_PREFIX):
+            continue
+        if key == f"{STORES}{item_id}/repo":
+            repos.add(item_id)
+        day = modified[:10]
+        if day and (item_id not in first or day < first[item_id]):
+            first[item_id] = day
+    return {i: first.get(i, "") for i in repos}
 
 
 def parse(item_id: str) -> dict[str, str]:
     return dict(zip(FIELDS, item_id.removeprefix(DRS_PREFIX).split("."), strict=True))
 
 
-def crawl_published(base: str, client: httpx.Client, limit: int = 1000, log=print) -> Counter:
-    """Published (latest, not retracted) CMIP7 items per (model, experiment); streamed page by page."""
+def crawl_published(
+    base: str,
+    client: httpx.Client,
+    limit: int = 1000,
+    log=print,
+    created: dict | None = None,
+) -> Counter:
+    """Published (latest, not retracted) CMIP7 items per (model, experiment); streamed page by page.
+    `created`, if given, collects the creation days of every item (any status) per dataset:
+    dataset id (item id without the version) -> sorted list of days."""
     url = f"{base}/search?collections=CMIP7&limit={limit}&fields={KEEP_FIELDS}"
     counts: Counter = Counter()
     seen = 0
@@ -92,6 +109,12 @@ def crawl_published(base: str, client: httpx.Client, limit: int = 1000, log=prin
         feats = page.get("features", [])
         for f in feats:
             p = f.get("properties", {})
+            if (
+                created is not None
+                and f.get("id", "").startswith(DRS_PREFIX)
+                and (day := (p.get("created") or "")[:10])
+            ):
+                created.setdefault(f["id"].rpartition(".")[0], []).append(sys.intern(day))
             if not p.get("latest") or p.get("retracted"):
                 continue
             try:
@@ -102,23 +125,28 @@ def crawl_published(base: str, client: httpx.Client, limit: int = 1000, log=prin
         seen += len(feats)
         if seen % 20000 < limit:
             log(f"{base}: {seen} items")
-        url = next((lk["href"] for lk in page.get("links", []) if lk.get("rel") == "next"), None)
+        url = next(
+            (lk["href"] for lk in page.get("links", []) if lk.get("rel") == "next"),
+            None,
+        )
         if not feats:
             break
     return counts
 
 
-def published_cells(client: httpx.Client | None = None, log=print) -> tuple[Counter, str]:
-    """Crawl the first catalog that returns items; raise if none does."""
+def published_cells(client: httpx.Client | None = None, log=print) -> tuple[Counter, str, dict]:
+    """Crawl the first catalog that returns items; raise if none does. Also returns the
+    creation days per dataset (see crawl_published)."""
     client = client or httpx.Client(timeout=60)
     for base in CATALOGS:
+        created: dict[str, list[str]] = {}
         try:
-            counts = crawl_published(base, client, log=log)
+            counts = crawl_published(base, client, log=log, created=created)
         except httpx.HTTPError as e:
             log(f"{base} failed: {e!r}")
             continue
         if counts:
-            return counts, base.removeprefix("https://discovery.")
+            return counts, base.removeprefix("https://discovery."), created
         log(f"{base} returned no published items")
     raise SystemExit("no published items from any catalog")
 
@@ -165,13 +193,49 @@ def build_data(ids: set[str], published: Counter) -> dict:
     }
 
 
-def render(ids: set[str], published: Counter, catalog: str, now: datetime) -> str:
-    data = build_data(ids, published)
+def timeline(created: dict[str, list[str]], stores: dict[str, str]) -> dict:
+    """Daily counts for the two charts, days with no count left out.
+    `pub`: items created on the catalog per day, split into the first version of a dataset
+    (`new`) and a later version of one (`ver`). `virt`: stores first written on OSN per day."""
+    new: Counter = Counter()
+    ver: Counter = Counter()
+    for days in created.values():
+        first = min(days)
+        new[first] += 1
+        ver.update(days)
+        ver[first] -= 1
+    pub_days = sorted(d for d in new | ver if new[d] or ver[d])
+    virt = Counter(d for d in stores.values() if d)
+    return {
+        "pub": {
+            "d": pub_days,
+            "new": [new[d] for d in pub_days],
+            "ver": [ver[d] for d in pub_days],
+        },
+        "virt": {"d": sorted(virt), "n": [virt[d] for d in sorted(virt)]},
+    }
+
+
+def render(
+    ids: set[str] | dict[str, str],
+    published: Counter,
+    catalog: str,
+    now: datetime,
+    created: dict[str, list[str]] | None = None,
+) -> str:
+    data = build_data(set(ids), published)
+    stores = ids if isinstance(ids, dict) else {}
+    series = timeline(created or {}, stores)
     n = sum(len(c[2]) for c in data["cells"])
     m = sum(c[5] for c in data["cells"])
     as_of = f"{now:%Y-%m-%d %H:%M} UTC · published: ESGF {catalog}"
     return (
         TEMPLATE.replace("__DATA__", json.dumps(data, separators=(",", ":")).replace("</", "<\\/"))
+        .replace(
+            "__SERIES__",
+            json.dumps(series, separators=(",", ":")).replace("</", "<\\/"),
+        )
+        .replace("__CATALOG__", html.escape(catalog))
         .replace("__N__", f"{n:,}")
         .replace("__OF__", f"virtualized of {m:,} published ({100 * n / m:.1f} %)")
         .replace("__REST__", f"{m - n:,} not virtualized.")
@@ -193,13 +257,15 @@ def main(argv=None) -> Path:
     ids = stores_on_osn()
     if not ids:
         raise SystemExit("OSN listing returned no CMIP7 stores")
-    published, catalog = published_cells()
+    published, catalog, created = published_cells()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     page = out / "index.html"
-    page.write_text(render(ids, published, catalog, datetime.now(UTC)))
+    page.write_text(render(ids, published, catalog, datetime.now(UTC), created))
     (out / ".nojekyll").touch()
-    print(f"{len(ids)} stores, {sum(published.values())} published -> {page} ({page.stat().st_size / 1e3:.0f} kB)")
+    print(
+        f"{len(ids)} stores, {sum(published.values())} published -> {page} ({page.stat().st_size / 1e3:.0f} kB)"
+    )
     return page
 
 
