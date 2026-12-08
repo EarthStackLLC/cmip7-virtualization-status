@@ -2,7 +2,7 @@
 
 import json
 from collections import Counter
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 import httpx
 
@@ -119,7 +119,7 @@ def test_failures_fold_rare_classes_into_other_and_keep_ok_aside():
             "other": [0, 2],
         },
     }
-    f = build.failures(served(body), log=lambda *_: None)
+    f = build.failures(served(body), log=lambda *_: None, today=date(2026, 12, 9))
     assert f == {
         "d": ["2026-12-08", "2026-12-09"],
         "ok": [10, 20],
@@ -138,10 +138,13 @@ def test_failures_missing_or_odd_summary_gives_an_empty_chart():
         {"d": ["2026-12-08"], "n": {"<script>": [1]}},  # not a class name
         {"d": ["2026-12-08"], "n": {"ok": ["1"]}},  # not a count
         {"d": ["2026-12-09", "2026-12-08"], "n": {"ok": [1, 1]}},  # not in order
+        {"d": ["0001-01-01", "2026-12-08"], "n": {"ok": [1, 1]}},  # before the window
+        {"d": ["2026-12-08", "9999-12-31"], "n": {"ok": [1, 1]}},  # after tomorrow
+        {"d": ["2026-02-30"], "n": {"ok": [1]}},  # not a date
         ["not", "a", "dict"],
     ]
     for body in bad:
-        assert build.failures(served(body), **quiet) == empty, body
+        assert build.failures(served(body), today=date(2026, 12, 9), **quiet) == empty, body
 
 
 def test_render_embeds_the_failure_series():
