@@ -10,12 +10,12 @@
  --bg:#fff;--fg:#1b1e23;--mut:#5e6066;--line:#d9d9db;--edge:#8a8b90;--hint:#f2f2f1;
  --acc:100,185,196;--a0:.12;--a1:.6;
  --sans:"Hanken Grotesk",system-ui,-apple-system,sans-serif;--mono:"DM Mono",ui-monospace,Menlo,monospace;
- --c1:#257de0;--c2:#f47230;
+ --c1:#257de0;--c2:#f47230;--c3:#00b894;--c4:#f2a600;--c5:#ee7fac;--c6:#008a17;--c7:#6a4ce2;--c0:#8a8b90;
  --s1:4px;--s2:8px;--s3:16px;--s4:24px;--s5:32px;--s6:48px;
  --z-sticky:1;--z-corner:2;--z-tip:3;
 }
 @media(prefers-color-scheme:dark){:root{
- --bg:#1b1e23;--fg:#ebebec;--mut:#a3a5aa;--line:#393a3d;--edge:#717379;--hint:#2a2c30;--a0:.14;--a1:.34;--c1:#338ced;--c2:#e76624;
+ --bg:#1b1e23;--fg:#ebebec;--mut:#a3a5aa;--line:#393a3d;--edge:#717379;--hint:#2a2c30;--a0:.14;--a1:.34;--c1:#338ced;--c2:#e76624;--c3:#00a888;--c4:#d28e05;--c5:#e24d8b;--c6:#0aac23;--c7:#9887ef;--c0:#717379;
 }}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
@@ -87,11 +87,13 @@ pre{margin:0;padding:var(--s3);background:var(--hint);border-radius:2px;overflow
 #time{margin-top:var(--s6);padding-top:var(--s4);border-top:1px solid var(--line)}
 #time>p{color:var(--mut);margin:var(--s1) 0 0;max-width:62ch;text-wrap:pretty}
 .charts{display:grid;grid-template-columns:1fr;gap:var(--s5);margin-top:var(--s4)}
-@media(min-width:960px){.charts{grid-template-columns:1fr 1fr}}
+@media(min-width:960px){.charts{grid-template-columns:1fr 1fr}#c-fail{grid-column:1/-1}}
+@media(min-width:1280px){.charts{grid-template-columns:1fr 1fr 1fr}#c-fail{grid-column:auto}}
 .chart{min-width:0}
 .chart h3{font-size:15px;font-weight:500;margin:0}
 .chart .modes{margin:var(--s2) 0 var(--s1)}
 .leg{display:flex;flex-wrap:wrap;gap:var(--s1) var(--s3);margin:0 0 var(--s1);font:12px/1.4 var(--mono);color:var(--mut)}
+.leg.note{margin:var(--s2) 0 0}
 .leg i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
 .plot{position:relative;height:220px}
 .plot svg{display:block;width:100%;height:100%;overflow:visible;font:11px var(--mono);fill:var(--mut)}
@@ -123,10 +125,11 @@ pre{margin:0;padding:var(--s3);background:var(--hint);border-radius:2px;overflow
 <section id="panel" aria-labelledby="ph" hidden></section>
 <section id="time" aria-labelledby="th">
 <h2 id="th">Over time</h2>
-<p>New CMIP7 datasets in the ESGF catalog (__CATALOG__) by the day their item was created, retracted ones included, and virtual stores by the day they were first written to OSN.</p>
+<p>New CMIP7 datasets in the ESGF catalog (__CATALOG__) by the day their item was created, retracted ones included, virtual stores by the day they were first written to OSN, and the datasets whose virtualization failed, by day and cause. A dataset tried more than once in a day counts once, with its last outcome.</p>
 <div class="charts">
  <div class="chart" id="c-pub"><h3>New on ESGF</h3></div>
  <div class="chart" id="c-virt"><h3>Virtualized</h3></div>
+ <div class="chart" id="c-fail"><h3>Failed virtualizations</h3></div>
 </div>
 </section>
 <div id="tip" role="tooltip" hidden></div>
@@ -316,23 +319,24 @@ function nice(max){if(max<=0)return[1,[0,1]];const raw=max/5,e=10**Math.floor(Ma
 const trim=x=>String(+x.toFixed(2)),short=n=>n>=1e6?trim(n/1e6)+"M":n>=1e3?trim(n/1e3)+"k":String(n);
 const MON=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
 function chart(host,spec){
- // spec: {days, series:[{name,color,vals}], unit}
- const id=host.id;let mode="week";
+ // spec: {days, series:[{name,color,vals}], aside?:{name,vals}, legend?, note?}; aside is counted
+ // like a series and shown in the tooltip and table, but not drawn
+ const id=host.id;let mode="week",A=null;
  host.insertAdjacentHTML("beforeend",
   `<div class="modes" role="radiogroup" aria-label="Count">`+[["week","Per week"],["day","Per day"],["cum","Cumulative"]].map(([v,l])=>`<label><input type="radio" name="${id}-m" value="${v}"${v===mode?" checked":""}>${l}</label>`).join("")+`</div>`
-  +(spec.series.length>1?`<p class="leg">`+spec.series.map(s=>`<span><i style="background:${s.color}"></i>${esc(s.name)}</span>`).join("")+`</p>`:"")
-  +`<div class="plot" role="img"></div><details><summary>Table</summary><div class="mscroll"></div></details>`);
+  +(spec.series.length>1||spec.legend?`<p class="leg">`+spec.series.map(s=>`<span><i style="background:${s.color}"></i>${esc(s.name)}</span>`).join("")+`</p>`:"")
+  +`<div class="plot" role="img"></div>`+(spec.note?`<p class="leg note">${esc(spec.note)}</p>`:"")+`<details><summary>Table</summary><div class="mscroll"></div></details>`);
  const plot=host.querySelector(".plot"),tbl=host.querySelector(".mscroll"),det=host.querySelector("details");
  let B=null,geo=null;
  function label(i){const t=B.t[i];return mode==="week"?"week of "+iso(t):iso(t)}
  function table(){
   if(!det.open)return;
-  const rows=B.t.map((_,i)=>i).reverse().filter(i=>mode==="cum"||B.v.some(r=>r[i]));
-  tbl.innerHTML=`<table class="tt"><thead><tr><th scope="col">${mode==="week"?"week of":"day"}</th>`+spec.series.map(s=>`<th scope="col">${esc(s.name)}</th>`).join("")+(spec.series.length>1?`<th scope="col">total</th>`:"")+`</tr></thead><tbody>`
-   +rows.map(i=>`<tr><td>${iso(B.t[i])}</td>`+B.v.map(r=>`<td>${fmtN(r[i])}</td>`).join("")+(spec.series.length>1?`<td>${fmtN(B.v.reduce((a,r)=>a+r[i],0))}</td>`:"")+`</tr>`).join("")+`</tbody></table>`;
+  const rows=B.t.map((_,i)=>i).reverse().filter(i=>mode==="cum"||B.v.some(r=>r[i])||(A&&A[i]));
+  tbl.innerHTML=`<table class="tt"><thead><tr><th scope="col">${mode==="week"?"week of":"day"}</th>`+spec.series.map(s=>`<th scope="col">${esc(s.name)}</th>`).join("")+(spec.series.length>1?`<th scope="col">total</th>`:"")+(A?`<th scope="col">${esc(spec.aside.name)}</th>`:"")+`</tr></thead><tbody>`
+   +rows.map(i=>`<tr><td>${iso(B.t[i])}</td>`+B.v.map(r=>`<td>${fmtN(r[i])}</td>`).join("")+(spec.series.length>1?`<td>${fmtN(B.v.reduce((a,r)=>a+r[i],0))}</td>`:"")+(A?`<td>${fmtN(A[i])}</td>`:"")+`</tr>`).join("")+`</tbody></table>`;
  }
  function draw(){
-  B=buckets(spec.days,spec.series.map(s=>s.vals),mode);
+  B=buckets(spec.days,spec.series.map(s=>s.vals).concat(spec.aside?[spec.aside.vals]:[]),mode);A=spec.aside?B.v.pop():null;
   const W=plot.clientWidth,H=plot.clientHeight,L=48,R=8,Tp=8,Bt=22,w=Math.max(10,W-L-R),h=H-Tp-Bt,n=B.t.length;
   if(!n){plot.innerHTML=`<p class="none">No data yet.</p>`;table();return}
   const tot=B.t.map((_,i)=>B.v.reduce((a,r)=>a+r[i],0)),[top,ticks]=nice(Math.max(...tot));
@@ -365,7 +369,7 @@ function chart(host,spec){
   const hair=plot.querySelector(".hair");if(i<0||i>=geo.n){tip.hidden=true;hair.setAttribute("visibility","hidden");return}
   const cx=geo.x(i)+geo.bw/2;hair.setAttribute("x1",cx);hair.setAttribute("x2",cx);hair.setAttribute("visibility","visible");
   const tot=B.v.reduce((a,r)=>a+r[i],0);
-  tip.innerHTML=`<b>${label(i)}${mode==="cum"?" (cumulative)":""}</b><br>`+spec.series.map((s,k)=>`${esc(s.name)}: ${fmtN(B.v[k][i])}`).join("<br>")+(spec.series.length>1?`<br>total: ${fmtN(tot)}`:"");
+  tip.innerHTML=`<b>${label(i)}${mode==="cum"?" (cumulative)":""}</b><br>`+spec.series.map((s,k)=>`${esc(s.name)}: ${fmtN(B.v[k][i])}`).join("<br>")+(spec.series.length>1?`<br>total: ${fmtN(tot)}`:"")+(A?`<br>${esc(spec.aside.name)}: ${fmtN(A[i])}`:"");
   tip.hidden=false;tip.style.left=Math.max(8,Math.min(ev.clientX+14,innerWidth-tip.offsetWidth-8))+"px";tip.style.top=Math.max(8,Math.min(ev.clientY+14,innerHeight-tip.offsetHeight-8))+"px"};
  // pointerdown: a tap on a touch screen shows the tooltip too
  plot.addEventListener("pointermove",hover);plot.addEventListener("pointerdown",hover);
@@ -376,4 +380,8 @@ function chart(host,spec){
 }
 chart(document.getElementById("c-pub"),{days:T.pub.d,series:[{name:"new datasets",color:"var(--c1)",vals:T.pub.new},{name:"new versions",color:"var(--c2)",vals:T.pub.ver}]});
 chart(document.getElementById("c-virt"),{days:T.virt.d,series:[{name:"stores written",color:"var(--c1)",vals:T.virt.n}]});
+// a failure class keeps its color whichever classes are present; "other" is neutral
+const FC={"partial-chunks":1,"http-404":2,"mixed-encodings":3,"served-size-mismatch":4,"inconsistent-chunk-shapes":5,timeout:6,memory:7};
+chart(document.getElementById("c-fail"),{days:T.fail.d,series:T.fail.series.map(([k,v])=>({name:k,color:`var(--c${FC[k]??0})`,vals:v})),
+ legend:true,aside:{name:"virtualized",vals:T.fail.ok},note:T.fail.as_of?"Counts as of "+T.fail.as_of:""});
 </script></body></html>

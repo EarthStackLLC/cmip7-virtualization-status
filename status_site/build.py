@@ -8,6 +8,7 @@ Exits non-zero when the OSN listing or the catalog crawl is empty, so a broken r
 import argparse
 import html
 import json
+import re
 import sys
 import time
 import xml.etree.ElementTree as ET
@@ -40,6 +41,21 @@ FIELDS = (
     "grid",
     "version",
 )
+# per-day outcome counts of the virtualization runs, written by the runner (cmip7-internal
+# scripts/publish_failures.py) under scratch/, which is never counted as a store
+FAILURES = "cmip7-virtualization/scratch/status/failures.json"
+# failure classes charted on their own, in color order; any other failure is "other"
+FAIL_CLASSES = (
+    "partial-chunks",
+    "http-404",
+    "mixed-encodings",
+    "served-size-mismatch",
+    "inconsistent-chunk-shapes",
+    "timeout",
+    "memory",
+)
+_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_CLASS = re.compile(r"^[a-z0-9-]{1,40}$")
 KEEP_FIELDS = "id,properties.latest,properties.retracted,properties.created"
 _NS = {"s3": "http://s3.amazonaws.com/doc/2006-03-01/"}
 
@@ -76,6 +92,45 @@ def stores_on_osn(client: httpx.Client | None = None) -> dict[str, str]:
         if day and (item_id not in first or day < first[item_id]):
             first[item_id] = day
     return {i: first.get(i, "") for i in repos}
+
+
+def failures(client: httpx.Client | None = None, log=print) -> dict:
+    """Per-day failed attempts by class, from the runner's summary on OSN:
+    {"d": [day], "ok": [count], "series": [[class, [count per day]]], "as_of": str}.
+    The summary is checked strictly (days, class names, counts); anything unexpected or
+    unreachable gives an empty series and the chart says so, the build goes on."""
+    empty = {"d": [], "ok": [], "series": [], "as_of": ""}
+    client = client or httpx.Client(base_url=OSN, timeout=60)
+    try:
+        r = client.get(f"/{BUCKET}/{FAILURES}")
+        r.raise_for_status()
+        raw = r.json()
+        days, n = raw["d"], raw["n"]
+        if not (
+            isinstance(days, list)
+            and all(isinstance(d, str) and _DAY.match(d) for d in days)
+            and days == sorted(set(days))
+            and isinstance(n, dict)
+            and all(
+                isinstance(k, str)
+                and _CLASS.match(k)
+                and isinstance(v, list)
+                and len(v) == len(days)
+                and all(type(x) is int and x >= 0 for x in v)
+                for k, v in n.items()
+            )
+        ):
+            raise ValueError("unexpected shape")
+        gen = raw.get("generated")
+        as_of = gen[:16].replace("T", " ") + " UTC" if isinstance(gen, str) and _DAY.match(gen[:10]) else ""
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
+        log(f"failure summary unavailable: {e!r}")
+        return empty
+    other = [sum(v[i] for k, v in n.items() if k != "ok" and k not in FAIL_CLASSES) for i in range(len(days))]
+    series = [[k, n[k]] for k in FAIL_CLASSES if any(n.get(k, []))]
+    if any(other):
+        series.append(["other", other])
+    return {"d": days, "ok": n.get("ok", [0] * len(days)), "series": series, "as_of": as_of}
 
 
 def parse(item_id: str) -> dict[str, str]:
@@ -222,10 +277,12 @@ def render(
     catalog: str,
     now: datetime,
     created: dict[str, list[str]] | None = None,
+    fails: dict | None = None,
 ) -> str:
     data = build_data(set(ids), published)
     stores = ids if isinstance(ids, dict) else {}
     series = timeline(created or {}, stores)
+    series["fail"] = fails or {"d": [], "ok": [], "series": [], "as_of": ""}
     n = sum(len(c[2]) for c in data["cells"])
     m = sum(c[5] for c in data["cells"])
     as_of = f"{now:%Y-%m-%d %H:%M} UTC · published: ESGF {catalog}"
@@ -258,10 +315,11 @@ def main(argv=None) -> Path:
     if not ids:
         raise SystemExit("OSN listing returned no CMIP7 stores")
     published, catalog, created = published_cells()
+    fails = failures()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     page = out / "index.html"
-    page.write_text(render(ids, published, catalog, datetime.now(UTC), created))
+    page.write_text(render(ids, published, catalog, datetime.now(UTC), created, fails))
     (out / ".nojekyll").touch()
     print(
         f"{len(ids)} stores, {sum(published.values())} published -> {page} ({page.stat().st_size / 1e3:.0f} kB)"
