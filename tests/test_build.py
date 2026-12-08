@@ -2,7 +2,7 @@
 
 import json
 from collections import Counter
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 import httpx
 
@@ -98,3 +98,57 @@ def test_render_embeds_the_series_and_no_private_names():
     assert "__" not in page.replace("__init__", "")
     for word in ("craig", "ubuntu", "s3://", "localhost"):
         assert word not in page
+
+
+def served(body=None, status=200):
+    return httpx.Client(
+        base_url=build.OSN,
+        transport=httpx.MockTransport(lambda r: httpx.Response(status, json=body)),
+    )
+
+
+def test_failures_fold_rare_classes_into_other_and_keep_ok_aside():
+    body = {
+        "generated": "2026-12-09T05:17:00Z",
+        "classes": ["ok", "partial-chunks", "mixed-time-types", "other"],
+        "d": ["2026-12-08", "2026-12-09"],
+        "n": {
+            "ok": [10, 20],
+            "partial-chunks": [3, 0],
+            "mixed-time-types": [1, 0],
+            "other": [0, 2],
+        },
+    }
+    f = build.failures(served(body), log=lambda *_: None, today=date(2026, 12, 9))
+    assert f == {
+        "d": ["2026-12-08", "2026-12-09"],
+        "ok": [10, 20],
+        "series": [["partial-chunks", [3, 0]], ["other", [1, 2]]],
+        "as_of": "2026-12-09 05:17 UTC",
+    }
+
+
+def test_failures_missing_or_odd_summary_gives_an_empty_chart():
+    empty = {"d": [], "ok": [], "series": [], "as_of": ""}
+    quiet = {"log": lambda *_: None}
+    assert build.failures(served(status=404), **quiet) == empty
+    bad = [
+        {"d": ["2026-12-08"], "n": {"ok": [1, 2]}},  # length mismatch
+        {"d": ["/home/x"], "n": {"ok": [1]}},  # not a day
+        {"d": ["2026-12-08"], "n": {"<script>": [1]}},  # not a class name
+        {"d": ["2026-12-08"], "n": {"ok": ["1"]}},  # not a count
+        {"d": ["2026-12-09", "2026-12-08"], "n": {"ok": [1, 1]}},  # not in order
+        {"d": ["0001-01-01", "2026-12-08"], "n": {"ok": [1, 1]}},  # before the window
+        {"d": ["2026-12-08", "9999-12-31"], "n": {"ok": [1, 1]}},  # after tomorrow
+        {"d": ["2026-02-30"], "n": {"ok": [1]}},  # not a date
+        ["not", "a", "dict"],
+    ]
+    for body in bad:
+        assert build.failures(served(body), today=date(2026, 12, 9), **quiet) == empty, body
+
+
+def test_render_embeds_the_failure_series():
+    fails = {"d": ["2026-12-08"], "ok": [5], "series": [["http-404", [2]]], "as_of": ""}
+    page = build.render({A: "2026-11-04"}, Counter({("CanESM6-0-MR", "historical"): 2}), "east.esgf.io", datetime(2026, 12, 8, tzinfo=UTC), fails=fails)
+    series = json.loads(page.split('<script id="series" type="application/json">')[1].split("</script>")[0])
+    assert series["fail"] == fails
