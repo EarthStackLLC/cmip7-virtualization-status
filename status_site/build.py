@@ -150,11 +150,10 @@ def crawl_published(
     client: httpx.Client,
     limit: int = 1000,
     log=print,
-    created: dict | None = None,
+    created: Counter | None = None,
 ) -> Counter:
     """Published (latest, not retracted) CMIP7 items per (model, experiment); streamed page by page.
-    `created`, if given, collects the creation days of every item (any status) per dataset:
-    dataset id (item id without the version) -> sorted list of days."""
+    `created`, if given, counts the same items by the day they were created on the catalog."""
     url = f"{base}/search?collections=CMIP7&limit={limit}&fields={KEEP_FIELDS}"
     counts: Counter = Counter()
     seen = 0
@@ -172,12 +171,6 @@ def crawl_published(
         feats = page.get("features", [])
         for f in feats:
             p = f.get("properties", {})
-            if (
-                created is not None
-                and f.get("id", "").startswith(DRS_PREFIX)
-                and (day := (p.get("created") or "")[:10])
-            ):
-                created.setdefault(f["id"].rpartition(".")[0], []).append(sys.intern(day))
             if not p.get("latest") or p.get("retracted"):
                 continue
             try:
@@ -185,6 +178,8 @@ def crawl_published(
             except ValueError:
                 continue
             counts[(d["source"], d["experiment"])] += 1
+            if created is not None and (day := (p.get("created") or "")[:10]):
+                created[day] += 1
         seen += len(feats)
         if seen % 20000 < limit:
             log(f"{base}: {seen} items")
@@ -197,12 +192,12 @@ def crawl_published(
     return counts
 
 
-def published_cells(client: httpx.Client | None = None, log=print) -> tuple[Counter, str, dict]:
+def published_cells(client: httpx.Client | None = None, log=print) -> tuple[Counter, str, Counter]:
     """Crawl the first catalog that returns items; raise if none does. Also returns the
-    creation days per dataset (see crawl_published)."""
+    published items per creation day (see crawl_published)."""
     client = client or httpx.Client(timeout=60)
     for base in CATALOGS:
-        created: dict[str, list[str]] = {}
+        created: Counter = Counter()
         try:
             counts = crawl_published(base, client, log=log, created=created)
         except httpx.HTTPError as e:
@@ -256,27 +251,25 @@ def build_data(ids: set[str], published: Counter) -> dict:
     }
 
 
-def timeline(created: dict[str, list[str]], stores: dict[str, str]) -> dict:
-    """Daily counts for the two charts, days with no count left out.
-    `pub`: items created on the catalog per day, split into the first version of a dataset
-    (`new`) and a later version of one (`ver`). `virt`: stores first written on OSN per day."""
-    new: Counter = Counter()
-    ver: Counter = Counter()
-    for days in created.values():
-        first = min(days)
-        new[first] += 1
-        ver.update(days)
-        ver[first] -= 1
-    pub_days = sorted(d for d in new | ver if new[d] or ver[d])
-    virt = Counter(d for d in stores.values() if d)
-    return {
-        "pub": {
-            "d": pub_days,
-            "new": [new[d] for d in pub_days],
-            "ver": [ver[d] for d in pub_days],
-        },
-        "virt": {"d": sorted(virt), "n": [virt[d] for d in sorted(virt)]},
-    }
+def timeline(created: Counter, stores: dict[str, str], today: date | None = None) -> dict:
+    """Daily counts for the published-vs-virtualized chart, days with no count left out.
+    `pub`: published (latest, not retracted) items by the day they were created on the catalog.
+    `virt`: stores by the day they were first written on OSN. A day before FIRST_DAY or
+    after tomorrow (a bad clock) counts on the first or last plausible day, so the totals
+    still match and one bad clock does not stretch the axis."""
+    hi = ((today or datetime.now(UTC).date()) + timedelta(days=1)).isoformat()
+
+    def daily(c: Counter) -> dict:
+        ok = [d for d, n in c.items() if n and _DAY.match(d)]
+        lo = min((d for d in ok if FIRST_DAY <= d <= hi), default=FIRST_DAY)
+        top = max((d for d in ok if FIRST_DAY <= d <= hi), default=hi)
+        out: Counter = Counter()
+        for d in ok:
+            out[min(max(d, lo), top)] += c[d]
+        days = sorted(out)
+        return {"d": days, "n": [out[d] for d in days]}
+
+    return {"pub": daily(created), "virt": daily(Counter(d for d in stores.values() if d))}
 
 
 def render(
@@ -284,12 +277,12 @@ def render(
     published: Counter,
     catalog: str,
     now: datetime,
-    created: dict[str, list[str]] | None = None,
+    created: Counter | None = None,
     fails: dict | None = None,
 ) -> str:
     data = build_data(set(ids), published)
     stores = ids if isinstance(ids, dict) else {}
-    series = timeline(created or {}, stores)
+    series = timeline(created or Counter(), stores, now.date())
     series["fail"] = fails or {"d": [], "ok": [], "series": [], "as_of": ""}
     n = sum(len(c[2]) for c in data["cells"])
     m = sum(c[5] for c in data["cells"])

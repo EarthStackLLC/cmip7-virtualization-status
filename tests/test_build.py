@@ -38,22 +38,15 @@ def test_a_store_counts_on_the_day_its_first_object_was_written():
     assert build.stores_on_osn(client) == {A: "2026-11-04"}
 
 
-def test_timeline_splits_first_and_later_versions():
-    created = {
-        "d1": ["2026-01-02", "2026-03-01"],
-        "d2": ["2026-03-01"],
-        "d3": ["2026-02-01", "2026-01-15"],
-    }
-    t = build.timeline(created, {A: "2026-11-04", B: "2026-11-04"})
-    assert t["pub"] == {
-        "d": ["2026-01-02", "2026-01-15", "2026-02-01", "2026-03-01"],
-        "new": [1, 1, 0, 1],
-        "ver": [0, 0, 1, 1],
-    }
+def test_timeline_counts_published_and_virtualized_per_day_on_one_window():
+    created = Counter({"2026-01-02": 2, "2026-03-01": 1, "1970-01-01": 1, "2999-01-01": 1, "": 3})
+    t = build.timeline(created, {A: "2026-11-04", B: "2026-11-04"}, today=date(2026, 12, 8))
+    # a day outside 2025-01-01..tomorrow counts on the first or last plausible day
+    assert t["pub"] == {"d": ["2026-01-02", "2026-03-01"], "n": [3, 2]}
     assert t["virt"] == {"d": ["2026-11-04"], "n": [2]}
 
 
-def test_crawl_collects_created_days_of_every_item():
+def test_crawl_counts_published_items_by_created_day():
     page = {
         "features": [
             {
@@ -76,13 +69,11 @@ def test_crawl_collects_created_days_of_every_item():
         "links": [],
     }
     client = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, json=page)))
-    created: dict = {}
+    created: Counter = Counter()
     counts = build.crawl_published("https://x", client, log=lambda *_: None, created=created)
     assert counts == Counter({("CanESM6-0-MR", "historical"): 1})
-    assert created == {
-        A.rpartition(".")[0]: ["2026-01-02"],
-        B.rpartition(".")[0]: ["2026-01-03"],
-    }
+    # only the published item; the retracted one is not on the published line
+    assert created == Counter({"2026-01-02": 1})
 
 
 def test_render_embeds_the_series_and_no_private_names():
@@ -91,10 +82,13 @@ def test_render_embeds_the_series_and_no_private_names():
         Counter({("CanESM6-0-MR", "historical"): 2}),
         "east.esgf.io",
         datetime(2026, 12, 8, tzinfo=UTC),
-        {A.rpartition(".")[0]: ["2026-01-02"]},
+        Counter({"2026-01-02": 2}),
     )
     series = json.loads(page.split('<script id="series" type="application/json">')[1].split("</script>")[0])
+    assert series["pub"] == {"d": ["2026-01-02"], "n": [2]}
     assert series["virt"] == {"d": ["2026-11-04"], "n": [1]}
+    # one combined chart, not one chart per source
+    assert 'id="c-both"' in page and 'id="c-pub"' not in page and 'id="c-virt"' not in page
     assert "__" not in page.replace("__init__", "")
     for word in ("craig", "ubuntu", "s3://", "localhost"):
         assert word not in page

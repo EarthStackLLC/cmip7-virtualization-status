@@ -87,8 +87,7 @@ pre{margin:0;padding:var(--s3);background:var(--hint);border-radius:2px;overflow
 #time{margin-top:var(--s6);padding-top:var(--s4);border-top:1px solid var(--line)}
 #time>p{color:var(--mut);margin:var(--s1) 0 0;max-width:62ch;text-wrap:pretty}
 .charts{display:grid;grid-template-columns:1fr;gap:var(--s5);margin-top:var(--s4)}
-@media(min-width:960px){.charts{grid-template-columns:1fr 1fr}#c-fail{grid-column:1/-1}}
-@media(min-width:1280px){.charts{grid-template-columns:1fr 1fr 1fr}#c-fail{grid-column:auto}}
+@media(min-width:960px){.charts{grid-template-columns:3fr 2fr}}
 .chart{min-width:0}
 .chart h3{font-size:15px;font-weight:500;margin:0}
 .chart .modes{margin:var(--s2) 0 var(--s1)}
@@ -96,6 +95,8 @@ pre{margin:0;padding:var(--s3);background:var(--hint);border-radius:2px;overflow
 .leg.note{margin:var(--s2) 0 0}
 .leg i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
 .plot{position:relative;height:220px}
+#c-both .plot{height:280px}
+.plot .gap{font:12px var(--sans);fill:var(--fg)}
 .plot svg{display:block;width:100%;height:100%;overflow:visible;font:11px var(--mono);fill:var(--mut)}
 .plot .ax{stroke:var(--edge);stroke-width:1}
 .plot .gr{stroke:var(--line);stroke-width:1}
@@ -125,10 +126,9 @@ pre{margin:0;padding:var(--s3);background:var(--hint);border-radius:2px;overflow
 <section id="panel" aria-labelledby="ph" hidden></section>
 <section id="time" aria-labelledby="th">
 <h2 id="th">Over time</h2>
-<p>New CMIP7 datasets in the ESGF catalog (__CATALOG__) by the day their item was created, retracted ones included, virtual stores by the day they were first written to OSN, and the datasets whose virtualization failed, by day and cause. A dataset tried more than once in a day counts once, with its last outcome.</p>
+<p>Datasets published in the ESGF catalog (__CATALOG__; latest version, not retracted) by the day their version was created, and virtual stores by the day they were first written to OSN, on one date axis. The shaded gap between the two lines is what is not yet virtualized. Failed virtualizations are counted per day and cause: a dataset tried more than once in a day counts once, with its last outcome.</p>
 <div class="charts">
- <div class="chart" id="c-pub"><h3>New on ESGF</h3></div>
- <div class="chart" id="c-virt"><h3>Virtualized</h3></div>
+ <div class="chart" id="c-both"><h3>Published on ESGF and virtualized</h3></div>
  <div class="chart" id="c-fail"><h3>Failed virtualizations</h3></div>
 </div>
 </section>
@@ -318,12 +318,21 @@ function buckets(days,cols,mode){
 function nice(max){if(max<=0)return[1,[0,1]];const raw=max/5,e=10**Math.floor(Math.log10(raw)),s=Math.max(1,[1,2,5,10].map(m=>m*e).find(v=>v>=raw)),top=Math.ceil(max/s)*s;const ticks=[];for(let x=0;x<=top+s/2;x+=s)ticks.push(x);return[top,ticks]}
 const trim=x=>String(+x.toFixed(2)),short=n=>n>=1e6?trim(n/1e6)+"M":n>=1e3?trim(n/1e3)+"k":String(n);
 const MON=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+// x labels: the first day of a month, the year on January and on the first label; one per
+// month start, skipping any closer than 72px to the one before or 40px to the right edge
+function xlabels(t,x,right,base,H){
+ const months=[];for(let i=0;i<t.length;i++){const d=new Date(t[i]),p=i&&new Date(t[i-1]);if(!i||d.getUTCMonth()!==p.getUTCMonth())months.push(i)}
+ let prev=-1e9;const shown=months.filter(k=>{if(x(k)-prev<(prev<0?0:72)||x(k)>right-40)return false;prev=x(k);return true});
+ return shown.map(i=>{const d=new Date(t[i]);return`<line class="ax" x1="${x(i)}" x2="${x(i)}" y1="${base}" y2="${base+4}"/><text x="${x(i)}" y="${H-4}">${MON[d.getUTCMonth()]}${d.getUTCMonth()===0||i===shown[0]?" "+d.getUTCFullYear():""}</text>`}).join("");
+}
+function modes(id,mode){return`<div class="modes" role="radiogroup" aria-label="Count">`+[["cum","Cumulative"],["week","Per week"],["day","Per day"]].map(([v,l])=>`<label><input type="radio" name="${id}-m" value="${v}"${v===mode?" checked":""}>${l}</label>`).join("")+`</div>`}
+function place(x,y){tip.hidden=false;tip.style.left=Math.max(8,Math.min(x+14,innerWidth-tip.offsetWidth-8))+"px";tip.style.top=Math.max(8,Math.min(y+14,innerHeight-tip.offsetHeight-8))+"px"}
 function chart(host,spec){
  // spec: {days, series:[{name,color,vals}], aside?:{name,vals}, legend?, note?}; aside is counted
  // like a series and shown in the tooltip and table, but not drawn
  const id=host.id;let mode="week",A=null;
  host.insertAdjacentHTML("beforeend",
-  `<div class="modes" role="radiogroup" aria-label="Count">`+[["week","Per week"],["day","Per day"],["cum","Cumulative"]].map(([v,l])=>`<label><input type="radio" name="${id}-m" value="${v}"${v===mode?" checked":""}>${l}</label>`).join("")+`</div>`
+  modes(id,mode)
   +(spec.series.length>1||spec.legend?`<p class="leg">`+spec.series.map(s=>`<span><i style="background:${s.color}"></i>${esc(s.name)}</span>`).join("")+`</p>`:"")
   +`<div class="plot" role="img"></div>`+(spec.note?`<p class="leg note">${esc(spec.note)}</p>`:"")+`<details><summary>Table</summary><div class="mscroll"></div></details>`);
  const plot=host.querySelector(".plot"),tbl=host.querySelector(".mscroll"),det=host.querySelector("details");
@@ -342,11 +351,7 @@ function chart(host,spec){
   const tot=B.t.map((_,i)=>B.v.reduce((a,r)=>a+r[i],0)),[top,ticks]=nice(Math.max(...tot));
   const y=v=>Tp+h-v/top*h,bw=w/n,x=i=>L+i*bw;
   let g=ticks.map(v=>`<line class="gr" x1="${L}" x2="${L+w}" y1="${y(v)}" y2="${y(v)}"/><text x="${L-6}" y="${y(v)+4}" text-anchor="end">${short(v)}</text>`).join("");
-  // x labels: first day of a month (or of a year when there are many months)
-  const months=[];for(let i=0;i<n;i++){const d=new Date(B.t[i]),p=i&&new Date(B.t[i-1]);if(!i||d.getUTCMonth()!==p.getUTCMonth())months.push(i)}
-  // one label per month start, skipping any closer than 64px to the one before or to the right edge
-  let prev=-1e9;const shown=months.filter(k=>{if(x(k)-prev<(prev<0?0:72)||x(k)>L+w-40)return false;prev=x(k);return true});
-  g+=shown.map(i=>{const d=new Date(B.t[i]);return`<line class="ax" x1="${x(i)}" x2="${x(i)}" y1="${Tp+h}" y2="${Tp+h+4}"/><text x="${x(i)}" y="${H-4}">${MON[d.getUTCMonth()]}${d.getUTCMonth()===0||i===shown[0]?" "+d.getUTCFullYear():""}</text>`}).join("");
+  g+=xlabels(B.t,x,L+w,Tp+h,H);
   let marks="";
   if(mode==="cum"&&n>1){
    // stacked areas, each topped by a 2px line
@@ -370,7 +375,7 @@ function chart(host,spec){
   const cx=geo.x(i)+geo.bw/2;hair.setAttribute("x1",cx);hair.setAttribute("x2",cx);hair.setAttribute("visibility","visible");
   const tot=B.v.reduce((a,r)=>a+r[i],0);
   tip.innerHTML=`<b>${label(i)}${mode==="cum"?" (cumulative)":""}</b><br>`+spec.series.map((s,k)=>`${esc(s.name)}: ${fmtN(B.v[k][i])}`).join("<br>")+(spec.series.length>1?`<br>total: ${fmtN(tot)}`:"")+(A?`<br>${esc(spec.aside.name)}: ${fmtN(A[i])}`:"");
-  tip.hidden=false;tip.style.left=Math.max(8,Math.min(ev.clientX+14,innerWidth-tip.offsetWidth-8))+"px";tip.style.top=Math.max(8,Math.min(ev.clientY+14,innerHeight-tip.offsetHeight-8))+"px"};
+  place(ev.clientX,ev.clientY)};
  // pointerdown: a tap on a touch screen shows the tooltip too
  plot.addEventListener("pointermove",hover);plot.addEventListener("pointerdown",hover);
  plot.addEventListener("pointerleave",ev=>{if(ev.pointerType==="touch")return;tip.hidden=true;const h=plot.querySelector(".hair");if(h)h.setAttribute("visibility","hidden")});
@@ -378,8 +383,67 @@ function chart(host,spec){
  det.addEventListener("toggle",table);
  new ResizeObserver(draw).observe(plot);
 }
-chart(document.getElementById("c-pub"),{days:T.pub.d,series:[{name:"new datasets",color:"var(--c1)",vals:T.pub.new},{name:"new versions",color:"var(--c2)",vals:T.pub.ver}]});
-chart(document.getElementById("c-virt"),{days:T.virt.d,series:[{name:"stores written",color:"var(--c1)",vals:T.virt.n}]});
+// published and virtualized on one date axis, not stacked: cumulative lines with the gap
+// between them shaded and labelled, or per week / per day as bars side by side
+function compare(host,pub,virt){
+ const id=host.id,P="var(--c1)",V="var(--c3)";let mode="cum";
+ const days=[...new Set([...pub.d,...virt.d])].sort(),at=(s=>{const m=new Map(s.d.map((d,i)=>[d,s.n[i]]));return days.map(d=>m.get(d)||0)});
+ const cols=[at(pub),at(virt)];
+ host.insertAdjacentHTML("beforeend",modes(id,mode)
+  +`<p class="leg"><span><i style="background:${P}"></i>published on ESGF</span><span><i style="background:${V}"></i>virtualized</span><span class="gl"><i style="background:${P};opacity:.22"></i>not yet virtualized (gap)</span></p>`
+  +`<div class="plot" role="img"></div><p class="leg note">One unit for both: a dataset (one variable of one member in one ESGF version). Stores of older versions count as virtualized.</p><details><summary>Table</summary><div class="mscroll"></div></details>`);
+ const plot=host.querySelector(".plot"),tbl=host.querySelector(".mscroll"),det=host.querySelector("details"),gl=host.querySelector(".gl");
+ let B=null,geo=null;
+ const label=i=>mode==="week"?"week of "+iso(B.t[i]):iso(B.t[i]);
+ function table(){
+  if(!det.open)return;const cum=mode==="cum";
+  const rows=B.t.map((_,i)=>i).reverse().filter(i=>cum||B.v[0][i]||B.v[1][i]);
+  tbl.innerHTML=`<table class="tt"><thead><tr><th scope="col">${mode==="week"?"week of":"day"}</th><th scope="col">published</th><th scope="col">virtualized</th>${cum?`<th scope="col">not yet virtualized</th>`:""}</tr></thead><tbody>`
+   +rows.map(i=>`<tr><td>${iso(B.t[i])}</td><td>${fmtN(B.v[0][i])}</td><td>${fmtN(B.v[1][i])}</td>${cum?`<td>${fmtN(Math.max(0,B.v[0][i]-B.v[1][i]))}</td>`:""}</tr>`).join("")+`</tbody></table>`;
+ }
+ function draw(){
+  B=buckets(days,cols,mode);gl.hidden=mode!=="cum";
+  const W=plot.clientWidth,H=plot.clientHeight,L=48,R=8,Tp=8,Bt=22,w=Math.max(10,W-L-R),h=H-Tp-Bt,n=B.t.length;
+  if(!n){plot.innerHTML=`<p class="none">No data yet.</p>`;table();return}
+  const[top,ticks]=nice(Math.max(...B.v[0],...B.v[1]));
+  const y=v=>Tp+h-v/top*h,bw=w/n,x=i=>L+i*bw,cx=i=>x(i)+bw/2;
+  let g=ticks.map(v=>`<line class="gr" x1="${L}" x2="${L+w}" y1="${y(v)}" y2="${y(v)}"/><text x="${L-6}" y="${y(v)+4}" text-anchor="end">${short(v)}</text>`).join("")+xlabels(B.t,x,L+w,Tp+h,H);
+  let marks="";
+  if(mode==="cum"){
+   const line=k=>B.v[k].map((v,i)=>`${cx(i)},${y(v)}`),p=line(0),v=line(1),base=[`${cx(n-1)},${y(0)}`,`${cx(0)},${y(0)}`];
+   // a single bucket draws as a short flat segment
+   if(n===1){p.push(`${cx(0)+1},${y(B.v[0][0])}`);v.push(`${cx(0)+1},${y(B.v[1][0])}`)}
+   marks+=`<polygon points="${p.join(" ")} ${[...v].reverse().join(" ")}" fill="${P}" fill-opacity=".14"/>`
+    +`<polygon points="${v.join(" ")} ${base.join(" ")}" fill="${V}" fill-opacity=".18"/>`
+    +`<polyline points="${p.join(" ")}" fill="none" stroke="${P}" stroke-width="2" stroke-linejoin="round"/>`
+    +`<polyline points="${v.join(" ")}" fill="none" stroke="${V}" stroke-width="2" stroke-linejoin="round"/>`;
+   // name the gap inside it, at the right edge, when it is tall enough to hold two lines
+   const lp=B.v[0][n-1],lv=B.v[1][n-1],gy=(y(lp)+y(lv))/2;
+   if(y(lv)-y(lp)>40)marks+=`<text class="gap" x="${L+w-6}" y="${gy-3}" text-anchor="end">not yet virtualized</text><text class="gap" x="${L+w-6}" y="${gy+13}" text-anchor="end">${fmtN(lp-lv)}</text>`;
+  }else{
+   const gap=bw>4?1:0,bar=Math.max(.5,Math.min((bw-gap)/2,16));
+   for(let i=0;i<n;i++)[0,1].forEach(k=>{const v=B.v[k][i];if(v)marks+=`<rect x="${cx(i)-bar+k*bar}" y="${y(v)}" width="${bar}" height="${Math.max(.5,y(0)-y(v))}" fill="${k?V:P}"/>`});
+  }
+  plot.innerHTML=`<svg viewBox="0 0 ${W} ${H}" aria-hidden="true">${g}${marks}<line class="ax" x1="${L}" x2="${L+w}" y1="${Tp+h}" y2="${Tp+h}"/><line class="hair" y1="${Tp}" y2="${Tp+h}" visibility="hidden"/></svg>`;
+  const tp=B.v[0].reduce((a,b)=>a+b,0),tv=B.v[1].reduce((a,b)=>a+b,0);
+  plot.setAttribute("aria-label",mode==="cum"
+   ?`Published on ESGF and virtualized, cumulative from ${iso(B.t[0])}: ${fmtN(B.v[0][n-1])} published, ${fmtN(B.v[1][n-1])} virtualized, ${fmtN(Math.max(0,B.v[0][n-1]-B.v[1][n-1]))} not yet virtualized. Open the table for the numbers.`
+   :`Published on ESGF and virtualized ${mode==="week"?"per week":"per day"} from ${iso(B.t[0])}: ${fmtN(tp)} published, ${fmtN(tv)} virtualized. Open the table for the numbers.`);
+  geo={L,bw,n,cx};table();
+ }
+ const hover=ev=>{if(!geo)return;const r=plot.getBoundingClientRect(),i=Math.floor((ev.clientX-r.left-geo.L)/geo.bw);
+  const hair=plot.querySelector(".hair");if(i<0||i>=geo.n){tip.hidden=true;hair.setAttribute("visibility","hidden");return}
+  hair.setAttribute("x1",geo.cx(i));hair.setAttribute("x2",geo.cx(i));hair.setAttribute("visibility","visible");
+  const p=B.v[0][i],v=B.v[1][i];
+  tip.innerHTML=`<b>${label(i)}${mode==="cum"?" (cumulative)":""}</b><br>published: ${fmtN(p)}<br>virtualized: ${fmtN(v)}`+(mode==="cum"?`<br>not yet virtualized: ${fmtN(Math.max(0,p-v))}`:"");
+  place(ev.clientX,ev.clientY)};
+ plot.addEventListener("pointermove",hover);plot.addEventListener("pointerdown",hover);
+ plot.addEventListener("pointerleave",ev=>{if(ev.pointerType==="touch")return;tip.hidden=true;const h=plot.querySelector(".hair");if(h)h.setAttribute("visibility","hidden")});
+ host.querySelector(".modes").addEventListener("change",ev=>{mode=ev.target.value;draw()});
+ det.addEventListener("toggle",table);
+ new ResizeObserver(draw).observe(plot);
+}
+compare(document.getElementById("c-both"),T.pub,T.virt);
 // a failure class keeps its color whichever classes are present; "other" is neutral
 const FC={"partial-chunks":1,"http-404":2,"mixed-encodings":3,"served-size-mismatch":4,"inconsistent-chunk-shapes":5,timeout:6,memory:7};
 chart(document.getElementById("c-fail"),{days:T.fail.d,series:T.fail.series.map(([k,v])=>({name:k,color:`var(--c${FC[k]??0})`,vals:v})),
