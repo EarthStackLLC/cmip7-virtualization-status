@@ -2,7 +2,7 @@ name: pages
 
 on:
   schedule:
-    - cron: "30 6 * * *"
+    - cron: "30 6,18 * * *"
   workflow_dispatch:
   push:
     branches: [main]
