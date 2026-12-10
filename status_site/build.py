@@ -25,6 +25,9 @@ STORES = "cmip7-virtualization/icechunk-v2/"
 # East first; West is the fallback (it ignores `fields`, so its pages are much larger)
 CATALOGS = ("https://discovery.east.esgf.io", "https://discovery.west.esgf.io")
 DRS_PREFIX = "MIP-DRS7.CMIP7."
+# the snapshot Icechunk writes when it creates a repository; a store whose only snapshot
+# is this one was never committed (its run died or is still going) and opens empty
+FIRST_SNAPSHOT = "1CECHNKREP0F1RSTCMT0"
 # versions the open snippet was tested with (2-step slice of a store on OSN)
 PINS = "icechunk==2.4.1 xarray==2026.9.0 zarr==3.4.2 cftime==1.6.6.1 numpy==2.5.5"
 # keys of an item id after DRS_PREFIX
@@ -80,30 +83,39 @@ def list_objects(client: httpx.Client, bucket: str, prefix: str) -> Iterator[tup
         params["continuation-token"] = token
 
 
-def stores_on_osn(client: httpx.Client | None = None) -> dict[str, str]:
+def stores_on_osn(client: httpx.Client | None = None, log=print) -> dict[str, str]:
     """Item id -> day its store was first written (earliest LastModified of its objects),
-    for the CMIP7 stores; a store has a `repo` object. Streams the listing."""
+    for the CMIP7 stores that work: a `repo` object and a committed snapshot (one other
+    than FIRST_SNAPSHOT). Streams the listing."""
     client = client or httpx.Client(base_url=OSN, timeout=60)
     first: dict[str, str] = {}
     repos: set[str] = set()
+    committed: set[str] = set()
     for key, modified in list_objects(client, BUCKET, STORES):
-        item_id = key.removeprefix(STORES).partition("/")[0]
+        item_id, _, rest = key.removeprefix(STORES).partition("/")
         if not item_id.startswith(DRS_PREFIX):
             continue
-        if key == f"{STORES}{item_id}/repo":
+        if rest == "repo":
             repos.add(item_id)
+        elif rest.startswith("snapshots/") and rest != f"snapshots/{FIRST_SNAPSHOT}":
+            committed.add(item_id)
         day = modified[:10]
         if day and (item_id not in first or day < first[item_id]):
             first[item_id] = day
-    return {i: first.get(i, "") for i in repos}
+    if empty := len(repos - committed):
+        log(f"{empty} stores were never committed; not counted as virtualized")
+    return {i: first.get(i, "") for i in repos & committed}
 
 
 def failures(client: httpx.Client | None = None, log=print, today: date | None = None) -> dict:
     """Per-day failed attempts by class, from the runner's summary on OSN:
-    {"d": [day], "ok": [count], "series": [[class, [count per day]]], "as_of": str}.
+    {"d": [day], "ok": [count], "series": [[class, [count per day]]], "as_of": str,
+    "items": [[class, datasets]] or None}. `items` counts each dataset tried once, over
+    all days: the datasets with no working attempt, by their last failure class; None if
+    the summary has no such counts.
     The summary is checked strictly (days, class names, counts); anything unexpected or
     unreachable gives an empty series and the chart says so, the build goes on."""
-    empty = {"d": [], "ok": [], "series": [], "as_of": ""}
+    empty = {"d": [], "ok": [], "series": [], "as_of": "", "items": None}
     latest = ((today or datetime.now(UTC).date()) + timedelta(days=1)).isoformat()
     client = client or httpx.Client(base_url=OSN, timeout=60)
     try:
@@ -129,6 +141,13 @@ def failures(client: httpx.Client | None = None, log=print, today: date | None =
             )
         ):
             raise ValueError("unexpected shape")
+        items = raw.get("items")
+        if not (
+            items is None
+            or isinstance(items, dict)
+            and all(isinstance(k, str) and _CLASS.match(k) and type(v) is int and v >= 0 for k, v in items.items())
+        ):
+            raise ValueError("unexpected items")
         gen = raw.get("generated")
         as_of = gen[:16].replace("T", " ") + " UTC" if isinstance(gen, str) and _STAMP.match(gen) else ""
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
@@ -138,7 +157,12 @@ def failures(client: httpx.Client | None = None, log=print, today: date | None =
     series = [[k, n[k]] for k in FAIL_CLASSES if any(n.get(k, []))]
     if any(other):
         series.append(["other", other])
-    return {"d": days, "ok": n.get("ok", [0] * len(days)), "series": series, "as_of": as_of}
+    if items is None:
+        return {"d": days, "ok": n.get("ok", [0] * len(days)), "series": series, "as_of": as_of, "items": None}
+    failed = sorted(([k, items[k]] for k in FAIL_CLASSES if items.get(k)), key=lambda kv: -kv[1])
+    if rest := sum(v for k, v in items.items() if k != "ok" and k not in FAIL_CLASSES):
+        failed.append(["other", rest])
+    return {"d": days, "ok": n.get("ok", [0] * len(days)), "series": series, "as_of": as_of, "items": failed}
 
 
 def parse(item_id: str) -> dict[str, str]:
@@ -283,10 +307,13 @@ def render(
     data = build_data(set(ids), published)
     stores = ids if isinstance(ids, dict) else {}
     series = timeline(created or Counter(), stores, now.date())
-    series["fail"] = fails or {"d": [], "ok": [], "series": [], "as_of": ""}
+    fails = fails or {"d": [], "ok": [], "series": [], "as_of": "", "items": None}
+    series["fail"] = {k: v for k, v in fails.items() if k != "items"}
     n = sum(len(c[2]) for c in data["cells"])
     m = sum(c[5] for c in data["cells"])
     as_of = f"{now:%Y-%m-%d %H:%M} UTC · published: ESGF {catalog}"
+    if fails.get("items") is not None and fails.get("as_of"):
+        as_of += f" · failed: run log of {fails['as_of']}"
     return (
         TEMPLATE.replace("__DATA__", json.dumps(data, separators=(",", ":")).replace("</", "<\\/"))
         .replace(
@@ -296,13 +323,36 @@ def render(
         .replace("__CATALOG__", html.escape(catalog))
         .replace("__N__", f"{n:,}")
         .replace("__OF__", f"virtualized of {m:,} published ({100 * n / m:.1f} %)")
-        .replace("__REST__", f"{m - n:,} not virtualized.")
+        .replace("__SPLIT__", split(n, m, fails.get("items")))
         .replace("__ASOF__", html.escape(as_of))
         .replace("__PINS__", html.escape(PINS))
         .replace("__ENDPOINT__", OSN)
         .replace("__BUCKET__", BUCKET)
         .replace("__STORES__", STORES)
     )
+
+
+def split(n: int, m: int, failed: list | None) -> str:
+    """The headline as rows that add up to the total (m >= n by build_data): virtualized,
+    failed (by class) and not yet tried. Without the runner's per-dataset counts, or when
+    they exceed what is not virtualized (they would not add up), failed and not yet tried
+    are one row."""
+
+    def row(label: str, value: int, what: str) -> str:
+        return f'<tr><th scope="row">{label}</th><td>{value:,}</td><td>{what}</td></tr>'
+
+    rows = [row("Virtualized", n, "A working store opens on OSN.")]
+    f = sum(v for _, v in failed) if failed is not None else None
+    if f is not None and n + f <= m:
+        by = " · ".join(f'<span class="nw">{html.escape(k)} {v:,}</span>' for k, v in failed)
+        cause = f" By cause: {by}." if by else ""
+        rows.append(row("Failed", f, f"Tried, no working store; each dataset counts once.{cause}"))
+        rows.append(row("Not yet tried", m - n - f, "Published, no attempt yet."))
+    else:
+        rows.append(row("Not virtualized", m - n, "Failed or not yet tried."))
+    rows.append(row("Total", m, "Published on ESGF (latest version, not retracted). Stores of older versions count as virtualized."))
+    cap = '<caption class="sr">Datasets by state; the rows above the total add up to it</caption>'
+    return f'<table class="split">{cap}<tbody>{"".join(rows)}</tbody></table>'
 
 
 TEMPLATE = (Path(__file__).with_name("page.html")).read_text()

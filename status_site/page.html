@@ -26,6 +26,13 @@ h1,h2{font-size:15px;font-weight:500;margin:0}
 .of{font:400 15px/1.4 var(--sans);letter-spacing:.01em;color:var(--mut);margin-left:var(--s2)}
 .n{font-size:64px;line-height:1.05;letter-spacing:-.015em;margin:var(--s2) 0 var(--s3);font-variant-numeric:tabular-nums}
 .def{color:var(--mut);margin:0;max-width:62ch;text-wrap:pretty}
+.split{margin:var(--s3) 0 0;font:15px/1.4 var(--sans);letter-spacing:.01em;max-width:80ch}
+.split th,.split td{position:static;height:auto;min-width:0;padding:var(--s1) var(--s3) var(--s1) 0;border:0;border-bottom:1px solid var(--line);vertical-align:baseline;background:none;z-index:auto}
+.split th{font-weight:500;white-space:nowrap}
+.split td:nth-child(2){text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.split td:last-child{color:var(--mut);text-wrap:pretty}
+.nw{white-space:nowrap}
+.split tr:last-child>*{border-bottom:0;border-top:1px solid var(--edge)}
 .lab,.asof{font:12px/1.4 var(--mono);letter-spacing:.07em;text-transform:uppercase;color:var(--mut)}
 .asof{margin:var(--s2) 0 0}
 .bar{display:flex;gap:var(--s3);flex-wrap:wrap;align-items:end;margin:var(--s5) 0 var(--s3)}
@@ -113,7 +120,8 @@ pre{margin:0;padding:var(--s3);background:var(--hint);border-radius:2px;overflow
 </style></head><body><main>
 <h1>CMIP7 datasets virtualized</h1>
 <div class="n">__N__<span class="of">__OF__</span></div>
-<p class="def">A dataset is one variable of one ensemble member in one ESGF version, usually several netCDF files. Each opens from a virtual Icechunk store on OSN; no data is copied. __REST__</p>
+<p class="def">A dataset is one variable of one ensemble member in one ESGF version, usually several netCDF files. Each opens from a virtual Icechunk store on OSN; no data is copied.</p>
+__SPLIT__
 <p class="asof">As of __ASOF__</p>
 <div class="bar">
  <label><span class="lab">Model</span><input id="fm" type="search" placeholder="e.g. CanESM" autocomplete="off"></label>
@@ -126,7 +134,7 @@ pre{margin:0;padding:var(--s3);background:var(--hint);border-radius:2px;overflow
 <section id="panel" aria-labelledby="ph" hidden></section>
 <section id="time" aria-labelledby="th">
 <h2 id="th">Over time</h2>
-<p>Datasets published in the ESGF catalog (__CATALOG__; latest version, not retracted) by the day their version was created, and virtual stores by the day they were first written to OSN, on one date axis. The shaded gap between the two lines is what is not yet virtualized. Failed virtualizations are counted per day and cause: a dataset tried more than once in a day counts once, with its last outcome.</p>
+<p>Datasets published in the ESGF catalog (__CATALOG__; latest version, not retracted) by the day their version was created, and virtual stores by the day they were first written to OSN, on one date axis. The shaded gap between the two lines is what is not yet virtualized. Failed virtualizations are counted per day and cause: a dataset tried more than once in a day counts once, with its last outcome, but a dataset tried on several days counts on each, so these bars add up to more than the failed count above. Only stores with a committed snapshot count as virtualized; a store left empty by a run that died is not.</p>
 <div class="charts">
  <div class="chart" id="c-both"><h3>Published on ESGF and virtualized</h3></div>
  <div class="chart" id="c-fail"><h3>Failed virtualizations</h3></div>
